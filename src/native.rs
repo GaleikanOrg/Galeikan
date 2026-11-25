@@ -1128,7 +1128,15 @@ fn collect_module(
     Ok(())
 }
 
+pub fn check(script: &Path) -> Result<(), String> {
+    compile_inner(script, false, true).map(|_| ())
+}
+
 pub fn compile(script: &Path, emit_asm: bool) -> Result<PathBuf, String> {
+    compile_inner(script, emit_asm, false)?.ok_or("native compiler produced no output".into())
+}
+
+fn compile_inner(script: &Path, emit_asm: bool, check_only: bool) -> Result<Option<PathBuf>, String> {
     if !cfg!(any(target_os = "windows", target_os = "linux")) || !cfg!(target_arch = "x86_64") {
         return Err("native compiler currently requires Windows or Linux x86-64".into());
     }
@@ -1382,12 +1390,15 @@ pub fn compile(script: &Path, emit_asm: bool) -> Result<PathBuf, String> {
             .values()
             .any(|import| matches!(import, NativeImport::Asm))
     });
+    let assembly = generator.finish()?;
+    if check_only {
+        return Ok(None);
+    }
     let runtime_library = if uses_asm || uses_net || uses_import_fingerprint {
         Some(find_native_runtime_library()?)
     } else {
         None
     };
-    let assembly = generator.finish()?;
     let source_extension = path
         .extension()
         .and_then(|part| part.to_str())
@@ -1603,11 +1614,11 @@ pub fn compile(script: &Path, emit_asm: bool) -> Result<PathBuf, String> {
     }
     if cfg!(target_os = "windows") {
         let rendered = output.to_string_lossy();
-        Ok(PathBuf::from(
+        Ok(Some(PathBuf::from(
             rendered.strip_prefix(r"\\?\").unwrap_or(&rendered),
-        ))
+        )))
     } else {
-        Ok(output)
+        Ok(Some(output))
     }
 }
 

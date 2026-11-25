@@ -10,6 +10,30 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn native_check_reports_codegen_support_without_writing_an_executable() {
+    let sandbox = Sandbox::new();
+    let script = sandbox.write("checked.gak", "print 42\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .args(["check", script.to_str().unwrap(), "--native"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+    assert!(!script.with_extension(if cfg!(windows) { "gak.exe" } else { "gak.native" }).exists());
+
+    let unsupported = sandbox.write("unsupported.gak", "requires { case.write }\nprint 2\n");
+    let general = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .args(["check", unsupported.to_str().unwrap()])
+        .output().unwrap();
+    assert!(general.status.success(), "{}", String::from_utf8_lossy(&general.stderr));
+    let native = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .args(["check", unsupported.to_str().unwrap(), "--native"])
+        .output().unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("not supported by the native compiler"));
+    assert!(!unsupported.with_extension(if cfg!(windows) { "gak.exe" } else { "gak.native" }).exists());
+}
+
+#[test]
 fn native_function_reachable_matches_vm() {
     if !gcc_available() {
         return;

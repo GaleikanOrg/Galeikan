@@ -20,7 +20,7 @@ use std::path::PathBuf;
 fn usage() -> &'static str {
     concat!(
         "Usage:\n",
-        "  galeikan check <source.gak|source.gaks>\n",
+        "  galeikan check <source.gak|source.gaks> [--native]\n",
         "  galeikan run <source.gak|source.gaks> [--engine ast|vm] [--case <output.json>] [permissions] [-- <script-args>...]\n",
         "  galeikan build <source.gak|source.gaks>\n",
         "  galeikan inspect <file.gakb>\n",
@@ -105,8 +105,14 @@ fn main() {
         }
         return;
     }
-    if args.len() == 2 && args[0] == "check" {
-        if let Err(error) = runtime::check(&PathBuf::from(&args[1])) {
+    if (args.len() == 2 || args.len() == 3 && args[2] == "--native") && args[0] == "check" {
+        let script = PathBuf::from(&args[1]);
+        let result = if args.len() == 3 {
+            native::check(&script)
+        } else {
+            runtime::check(&script)
+        };
+        if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);
         }

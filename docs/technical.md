@@ -8,7 +8,7 @@ Use this page to find current functions by module, learn what each group returns
 
 ## Availability and conventions
 
-Preview 4 includes `binary.histogram`, `process.heap_candidates`, `process.pointer_refs_u64`, `process.read_pointer_u64`, and the other functions listed here. `check` validates source without running it. The AST interpreter and VM cover more language constructs than the native compiler, so compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
+Preview 4 includes `binary.histogram`, `process.heap_candidates`, `process.pointer_refs_u64`, `process.read_pointer_u64`, and the other functions listed here. In the current development tree, `check <source> --native` also runs native code generation without creating an executable. It does not check toolchain availability, linking, or runtime behavior. The AST interpreter and VM cover more language constructs than the native compiler, so compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
 
 Functions are written below without the `std.` prefix for readability: `binary.deep` means `std.binary.deep` after importing `std.binary`. A vertical bar in a table groups related calls; it does not indicate that they all take the same arguments or return the same type.
 
@@ -17,6 +17,7 @@ Functions are written below without the `std.` prefix for readability: `binary.d
 | Command | Purpose |
 | --- | --- |
 | `galeikan check <source>` | Parse and check a `.gak` or `.gaks` file without executing its effects. |
+| `galeikan check <source> --native` | Development tree: check the native compiler's supported subset and generate code in memory; do not link or write an executable. |
 | `galeikan run <source> [--engine ast\|vm]` | Execute source in the AST interpreter (default) or bytecode VM. |
 | `galeikan build <source>` | Write a versioned `.gakb` bytecode bundle. |
 | `galeikan inspect <bundle.gakb>` | Validate and describe a bytecode bundle without executing it. |
@@ -192,6 +193,7 @@ These accessors operate on the parsed CLR metadata of a PE file and fail cleanly
 | `register_usage_complete`, `register_reads`, `register_writes`, `flags_read`, `flags_modified` | Inspect register/flag use including implicit and conditional access where available. |
 | `successors`, `call_targets`, `data_refs`, `xrefs`, `data_xrefs`, `overlap_count`, `overlap_at` | Inspect resolved branch successors, call/data references, cross-references, or overlapping decode starts. |
 | `block_count`, `block_instruction`, `block_start`, `block_end`, `block_instruction_count`, `block_successors`, `block_unresolved` | Traverse bounded basic blocks and their outgoing edges. |
+| `block_path`, `block_dominators`, `block_natural_loop` | Query a shortest path, dominator chain, or natural-loop body in the decoded block graph. Results contain block-start addresses; unresolved indirect edges remain unknown. |
 
 The decoder provides static instruction observations. Indirect control flow can remain unresolved; a reachable walk is not complete program execution.
 `ret_gadget_starts` scans at most 1 MiB of the visible `Source` and returns at most 10,000 sorted candidate offsets. It accepts only sequences with straight-line instructions before a near `ret` (`C3` or `C2 imm16`). Overlapping decodes are possible; offsets may point into data. It does not prove that a candidate is executable, reachable, or useful as a ROP gadget. Use [`examples/ret_gadget_starts.gak`](../examples/ret_gadget_starts.gak) for a small static example.
