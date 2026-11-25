@@ -42,19 +42,27 @@ trap cleanup EXIT
 debootstrap --variant=minbase --arch=amd64 trixie "$rootfs" "${GALEIKAN_DEBIAN_MIRROR:-https://deb.debian.org/debian}"
 mount -t proc proc "$rootfs/proc"
 cp "$package" "$rootfs/tmp/galeikan.deb"
-chroot "$rootfs" /usr/bin/dpkg -i /tmp/galeikan.deb
+chroot "$rootfs" /usr/bin/apt-get update
+chroot "$rootfs" /usr/bin/apt-get install -y /tmp/galeikan.deb
 [[ -f "$rootfs/usr/share/icons/hicolor/256x256/mimetypes/text-x-galeikan.png" &&
    -f "$rootfs/usr/share/icons/hicolor/256x256/mimetypes/text-x-galeikan-script.png" &&
    -f "$rootfs/usr/share/galeikan/brand/logo_GaleikanEcosystem.jpg" &&
-   -f "$rootfs/usr/share/galeikan/editor/vscode/package.json" ]] || {
+   -f "$rootfs/usr/share/galeikan/editor/vscode/galeikan-language/package.json" &&
+   -f "$rootfs/usr/share/galeikan/editor/vscode/galeikan-eclipse/package.json" &&
+   -f "$rootfs/usr/share/mime/globs2" ]] || {
   printf 'Installed Galeikan file type or editor assets are missing in Debian 13.\n' >&2
   exit 1
 }
+grep -Fq 'text/x-galeikan:*.gak' "$rootfs/usr/share/mime/globs2"
+grep -Fq 'text/x-galeikan-script:*.gaks' "$rootfs/usr/share/mime/globs2"
+grep -Fq 'application/x-galeikan-bytecode:*.gakb' "$rootfs/usr/share/mime/globs2"
 
 example=/usr/share/doc/galeikan/examples
 chroot "$rootfs" /usr/bin/galeikan check "$example/hello.gak"
 printf 'print 42\n' > "$rootfs/tmp/syntax-smoke.gaks"
 chroot "$rootfs" /usr/bin/galeikan check /tmp/syntax-smoke.gaks
+chroot "$rootfs" /usr/bin/galeikan check /tmp/syntax-smoke.gaks --native
+test ! -e "$rootfs/tmp/syntax-smoke.gaks.native"
 [[ "$(chroot "$rootfs" /usr/bin/galeikan run /tmp/syntax-smoke.gaks --engine vm)" == 42 ]]
 chroot "$rootfs" /usr/bin/galeikan build /tmp/syntax-smoke.gaks
 [[ "$(chroot "$rootfs" /usr/bin/galeikan exec /tmp/syntax-smoke.gakb)" == 42 ]]

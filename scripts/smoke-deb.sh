@@ -29,7 +29,7 @@ fi
   exit 1
 }
 dependencies="$(dpkg-deb --field "$package" Depends)"
-for required in gcc libc6-dev; do
+for required in gcc libc6-dev shared-mime-info hicolor-icon-theme; do
   if [[ ", $dependencies," != *", $required,"* ]]; then
     printf 'Debian package does not depend on %s for native compilation.\n' "$required" >&2
     exit 1
@@ -81,6 +81,8 @@ if command -v xdg-mime >/dev/null 2>&1; then
   [[ "$(mime_type "$staging/syntax-smoke.gaks")" == text/x-galeikan-script ]]
 fi
 "$binary" check "$staging/syntax-smoke.gaks"
+"$binary" check "$staging/syntax-smoke.gaks" --native
+test ! -e "$staging/syntax-smoke.gaks.native"
 [[ "$("$binary" run "$staging/syntax-smoke.gaks" --engine vm)" == 42 ]]
 "$binary" build "$staging/syntax-smoke.gaks"
 if command -v xdg-mime >/dev/null 2>&1; then

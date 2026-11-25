@@ -219,6 +219,8 @@ $gaks = Join-Path $smokeRoot 'syntax-smoke.gaks'
 [System.IO.File]::WriteAllText($gaks, "print 42`n")
 & $binary check $gaks
 if ($LASTEXITCODE -ne 0) { throw 'Installed .gaks check failed' }
+& $binary check $gaks --native
+if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath "$gaks.exe")) { throw 'Installed .gaks native preflight failed' }
 $gaksOutput = & $binary run $gaks --engine vm
 if ($LASTEXITCODE -ne 0 -or ($gaksOutput -join "`n") -ne '42') { throw 'Installed .gaks VM failed' }
 & $binary build $gaks

@@ -107,7 +107,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Galeikan Project
-Depends: libc6 (>= ${glibc_version}), libgcc-s1, gcc, libc6-dev
+Depends: libc6 (>= ${glibc_version}), libgcc-s1, gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
 Description: ${description}
  Galeikan provides a research-oriented scripting language with explicit
  effects, bounded binary inspection, local modules and optional Python interop.
