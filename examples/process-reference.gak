@@ -8,4 +8,10 @@ if process.count(maps) > 0 {
     let key = process.reference(region, address)
     print key
     print process.resolve(region, key) == address
+    let entry = process.named_ref(region, "entry_point", address)
+    print entry
+    if process.size_u64(region) > 1u64 {
+        let next = process.advance_named_ref(region, "entry_point", entry, 1)
+        print process.resolve_named_ref(region, "entry_point", next) == process.address_u64(region, 1)
+    }
 }

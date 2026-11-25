@@ -2113,6 +2113,103 @@ uint8_t *gak_native_region_reference(GakRegion *region, uint64_t address) {
     return boxed;
 }
 
+uint64_t gak_native_region_resolve(GakRegion *region, const uint8_t *reference);
+uint8_t *gak_native_region_advance_ref(GakRegion *region,
+                                       const uint8_t *reference, int64_t delta);
+
+static int gak_reference_name_valid(const uint8_t *name) {
+    if (!name) return 0;
+    uint64_t length;
+    memcpy(&length, name, 8);
+    if (!length || length > 64) return 0;
+    for (uint64_t index = 0; index < length; index++) {
+        unsigned char byte = name[8 + index];
+        if (byte == '_' || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= 'a' && byte <= 'z')) continue;
+        if (index && byte >= '0' && byte <= '9') continue;
+        return 0;
+    }
+    return 1;
+}
+
+static uint8_t *gak_region_box_named_ref(const uint8_t *name, const uint8_t *raw) {
+    uint64_t name_length, raw_length;
+    memcpy(&name_length, name, 8);
+    memcpy(&raw_length, raw, 8);
+    char text[GAK_MAX_PATH_BYTES + 256];
+    if (raw_length > sizeof(text) - name_length - 1) {
+        gak_failf("process region reference exceeds limit");
+        return NULL;
+    }
+    memcpy(text, name + 8, (size_t)name_length);
+    text[name_length] = '=';
+    memcpy(text + name_length + 1, raw + 8, (size_t)raw_length);
+    uint8_t *boxed = gak_box(text, (size_t)(name_length + 1 + raw_length));
+    if (!boxed) gak_failf("native allocation failed");
+    return boxed;
+}
+
+uint8_t *gak_native_region_named_ref(GakRegion *region, const uint8_t *name,
+                                     uint64_t address) {
+    gak_file_error = NULL;
+    if (!gak_reference_name_valid(name)) {
+        gak_failf("reference name must be a 1-64 character ASCII identifier");
+        return NULL;
+    }
+    uint8_t *raw = gak_native_region_reference(region, address);
+    if (!raw) return NULL;
+    uint8_t *named = gak_region_box_named_ref(name, raw);
+    gak_release_box(raw);
+    return named;
+}
+
+uint64_t gak_native_region_resolve_named_ref(GakRegion *region, const uint8_t *name,
+                                              const uint8_t *reference) {
+    gak_file_error = NULL;
+    if (!gak_reference_name_valid(name)) {
+        gak_failf("reference name must be a 1-64 character ASCII identifier");
+        return UINT64_MAX;
+    }
+    uint64_t name_length, reference_length;
+    memcpy(&name_length, name, 8);
+    if (!reference) {
+        gak_failf("named reference does not match name");
+        return UINT64_MAX;
+    }
+    memcpy(&reference_length, reference, 8);
+    if (reference_length <= name_length ||
+        memcmp(reference + 8, name + 8, (size_t)name_length) != 0 ||
+        reference[8 + name_length] != '=') {
+        gak_failf("named reference does not match name");
+        return UINT64_MAX;
+    }
+    uint8_t *raw = gak_box((const char *)reference + 9 + name_length,
+                           (size_t)(reference_length - name_length - 1));
+    if (!raw) {
+        gak_failf("native allocation failed");
+        return UINT64_MAX;
+    }
+    uint64_t address = gak_native_region_resolve(region, raw);
+    gak_release_box(raw);
+    return address;
+}
+
+uint8_t *gak_native_region_advance_named_ref(GakRegion *region,
+                                              const uint8_t *name,
+                                              const uint8_t *reference,
+                                              int64_t delta) {
+    uint64_t address = gak_native_region_resolve_named_ref(region, name, reference);
+    if (gak_file_error) return NULL;
+    uint8_t *raw = gak_native_region_reference(region, address);
+    if (!raw) return NULL;
+    uint8_t *next = gak_native_region_advance_ref(region, raw, delta);
+    gak_release_box(raw);
+    if (!next) return NULL;
+    uint8_t *named = gak_region_box_named_ref(name, next);
+    gak_release_box(next);
+    return named;
+}
+
 uint64_t gak_native_region_resolve(GakRegion *region, const uint8_t *reference) {
     gak_file_error = NULL;
     if (!region || !reference) {

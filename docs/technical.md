@@ -231,6 +231,7 @@ For these two functions, basic-block successors also omit direct call targets wh
 | `pid`, `start`, `start_u64`, `end`, `end_u64`, `size`, `size_u64`, `access`, `label`, `kind`, `sharing`, `image_backed` | Inspect a region's owner, address interval, extent, access flags, label, kind, sharing classification, or image status. Prefer unsigned address and size accessors when signed `i64` cannot represent the range. |
 | `offset`, `offset_u64`, `address`, `address_u64` | Translate between a region-relative offset and address. |
 | `reference`, `resolve`, `advance_ref` | Create a checked region reference for an address, resolve it back to `u64`, or move it within the same region by a signed delta. References encode the region label, PID, start, and offset; resolving checks that prefix and the current range. |
+| `named_ref`, `resolve_named_ref`, `advance_named_ref` | Bind a 1–64 character ASCII identifier to a checked region reference, resolve it by name, or move it while retaining that name. A mismatched name or region fails. |
 | `snapshot`, `snapshot_u64`, `snapshot_region`, `snapshot_ref`, `snapshot_at`, `snapshot_at_u64` | Capture a bounded process-memory range as a `Source`, by PID/address, region, or reference. |
 | `hunt_region(region, pattern, offset, length)` | Search a readable region and return region-relative matching `Offsets`. `pattern` accepts `bytes`, UTF-8 text, or a `hex:` string with masked bytes. |
 | `hunt_regions(regions, pattern, per_region, total)` | Search readable regions in order, limiting both each region and the aggregate bytes; return absolute match addresses as `List<u64>`. All regions must belong to one process. |
@@ -255,6 +256,8 @@ if process.count(maps) > 0 {
     let key = process.reference(region, address)
     print key
     print process.resolve(region, key) == address
+    let entry = process.named_ref(region, "entry_point", address)
+    print process.resolve_named_ref(region, "entry_point", entry) == address
 }
 ```
 

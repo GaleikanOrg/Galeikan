@@ -455,6 +455,38 @@ fn process_references_advance_within_region_across_engines() {
 }
 
 #[test]
+fn process_named_references_match_all_engines() {
+    let s = Sandbox::new();
+    let script = s.write(
+        "process-named-reference.gak",
+        "requires { process.inspect }\nimport std.process\nfrom std.result import is_error\nlet region = process.images(process.self_pid())[0]\nlet base = process.address_u64(region, 0)\nlet named = process.named_ref(region, \"entry_point\", base)\nlet next = process.advance_named_ref(region, \"entry_point\", named, 1)\nfn wrong_name() -> Result<u64> = process.resolve_named_ref(region, \"other\", named)\nfn invalid_name() -> Result<str> = process.named_ref(region, \"9bad\", base)\nfn before_start() -> Result<str> = process.advance_named_ref(region, \"entry_point\", named, -1)\nprint process.resolve_named_ref(region, \"entry_point\", named) == base\nprint process.resolve_named_ref(region, \"entry_point\", next) == process.address_u64(region, 1)\nprint next == process.named_ref(region, \"entry_point\", process.address_u64(region, 1))\nprint is_error(wrong_name())\nprint is_error(invalid_name())\nprint is_error(before_start())\n",
+    );
+    let expected = b"true\ntrue\ntrue\ntrue\ntrue\ntrue\n";
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-process", "self"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    if gcc_available() {
+        let compiled = s.compile(&script);
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let executable = PathBuf::from(String::from_utf8(compiled.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-process", "self"])
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(native.stdout, expected);
+    }
+}
+
+#[test]
 fn checked_integer_conversions_match_all_engines() {
     let s = Sandbox::new();
     let script = s.write(

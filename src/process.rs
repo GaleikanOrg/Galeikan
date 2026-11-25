@@ -72,6 +72,13 @@ pub fn kind(region: &Region) -> &'static str {
 }
 
 impl Region {
+    fn valid_reference_name(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        name.len() <= 64
+            && matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
     fn reference_prefix(&self) -> String {
         let name = self
             .label
@@ -85,6 +92,35 @@ impl Region {
     pub fn reference(&self, address: usize) -> Result<String, String> {
         let offset = self.offset_of(address)?;
         Ok(format!("{}{:x}", self.reference_prefix(), offset))
+    }
+
+    pub fn named_reference(&self, name: &str, address: usize) -> Result<String, String> {
+        if !Self::valid_reference_name(name) {
+            return Err("reference name must be a 1-64 character ASCII identifier".into());
+        }
+        Ok(format!("{name}={}", self.reference(address)?))
+    }
+
+    pub fn resolve_named_reference(&self, name: &str, reference: &str) -> Result<usize, String> {
+        if !Self::valid_reference_name(name) {
+            return Err("reference name must be a 1-64 character ASCII identifier".into());
+        }
+        let raw = reference
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+            .ok_or("named reference does not match name")?;
+        self.resolve_reference(raw)
+    }
+
+    pub fn advance_named_reference(
+        &self,
+        name: &str,
+        reference: &str,
+        delta: i64,
+    ) -> Result<String, String> {
+        let address = self.resolve_named_reference(name, reference)?;
+        let next = self.advance_reference(&self.reference(address)?, delta)?;
+        Ok(format!("{name}={next}"))
     }
 
     pub fn resolve_reference(&self, reference: &str) -> Result<usize, String> {
@@ -1572,6 +1608,19 @@ mod tests {
         assert!(region
             .resolve_reference("sample.bin@7:0x1000+0x-1")
             .is_err());
+        let named = region.named_reference("entry_point", 0x1042).unwrap();
+        assert_eq!(named, "entry_point=sample.bin@7:0x1000+0x42");
+        assert_eq!(region.resolve_named_reference("entry_point", &named).unwrap(), 0x1042);
+        assert_eq!(
+            region.advance_named_reference("entry_point", &named, 1).unwrap(),
+            "entry_point=sample.bin@7:0x1000+0x43"
+        );
+        assert!(region.resolve_named_reference("other", &named).is_err());
+        assert!(other.resolve_named_reference("entry_point", &named).is_err());
+        assert!(region.named_reference("9invalid", 0x1042).is_err());
+        assert!(region.named_reference("bad=name", 0x1042).is_err());
+        assert!(region.named_reference(&"a".repeat(65), 0x1042).is_err());
+        assert!(region.advance_named_reference("entry_point", &named, -0x43).is_err());
     }
 
     #[cfg(target_pointer_width = "64")]

@@ -4723,6 +4723,36 @@ impl Codegen {
                     Scalar::UInt
                 })
             }
+            ("named_ref" | "resolve_named_ref", [region, alias, value]) => {
+                if self.expr(region, scope)? != Scalar::Region {
+                    return Err(format!("process.{name} expects Region"));
+                }
+                let region_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", region_slot * 8).unwrap();
+                if self.expr(alias, scope)? != Scalar::Str {
+                    return Err(format!("process.{name} name must be str"));
+                }
+                let alias_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", alias_slot * 8).unwrap();
+                let expected = if name == "named_ref" { Scalar::UInt } else { Scalar::Str };
+                if self.expr(value, scope)? != expected {
+                    return Err(format!("process.{name} value has the wrong type"));
+                }
+                let target = if name == "named_ref" {
+                    "gak_native_region_named_ref"
+                } else {
+                    "gak_native_region_resolve_named_ref"
+                };
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call {target}", self.arg0(), region_slot * 8, self.arg1(), alias_slot * 8, self.arg2()).unwrap();
+                if name == "named_ref" {
+                    self.process_checked_result();
+                } else {
+                    let ready = self.label();
+                    writeln!(self.code, "    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_file_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                }
+                self.uses_process = true;
+                Ok(if name == "named_ref" { Scalar::Str } else { Scalar::UInt })
+            }
             ("advance_ref", [region, reference, delta]) => {
                 if self.expr(region, scope)? != Scalar::Region {
                     return Err("process.advance_ref expects Region, str, i64".into());
@@ -4748,6 +4778,28 @@ impl Codegen {
                     return Err("process.advance_ref expects Region, str, i64".into());
                 }
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_region_advance_ref", self.arg0(), region_slot * 8, self.arg1(), reference_slot * 8, self.arg2()).unwrap();
+                self.process_checked_result();
+                self.uses_process = true;
+                Ok(Scalar::Str)
+            }
+            ("advance_named_ref", [region, alias, reference, delta]) => {
+                let mut slots = Vec::with_capacity(3);
+                for (expression, expected) in [
+                    (region, Scalar::Region),
+                    (alias, Scalar::Str),
+                    (reference, Scalar::Str),
+                ] {
+                    if self.expr(expression, scope)? != expected {
+                        return Err("process.advance_named_ref expects Region, str, str, i64".into());
+                    }
+                    let slot = self.reserve_slot()?;
+                    writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+                    slots.push(slot);
+                }
+                if self.expr(delta, scope)? != Scalar::Int {
+                    return Err("process.advance_named_ref expects Region, str, str, i64".into());
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_region_advance_named_ref", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8, self.arg3()).unwrap();
                 self.process_checked_result();
                 self.uses_process = true;
                 Ok(Scalar::Str)
