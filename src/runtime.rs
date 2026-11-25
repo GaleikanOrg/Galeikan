@@ -6911,14 +6911,16 @@ impl Runtime {
             ("block_count", [Value::Disassembly(disassembly)]) => {
                 Ok(Value::Int(disassembly.blocks.len() as i64))
             }
-            ("block_predecessors", [Value::Disassembly(disassembly), index]) => {
+            ("block_predecessors" | "block_scc", [Value::Disassembly(disassembly), index]) => {
                 let index = usize::try_from(index.as_int()?)
                     .map_err(|_| "block index out of range")?;
-                make_list(
+                let addresses = if name == "block_scc" {
+                    asm::block_scc(&disassembly.blocks, index)?
+                } else {
                     asm::block_predecessors(&disassembly.blocks, index)?
-                        .into_iter()
-                        .map(Value::UInt)
-                        .collect(),
+                };
+                make_list(
+                    addresses.into_iter().map(Value::UInt).collect(),
                 )
             }
             ("block_path" | "block_dominators", [Value::Disassembly(disassembly), from, to]) => {
@@ -9320,7 +9322,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
             check_arguments(&qualified, args, &[Disassembly])?;
             return Ok(Int);
         }
-        if name == "block_predecessors" {
+        if matches!(name, "block_predecessors" | "block_scc") {
             check_arguments(&qualified, args, &[Disassembly, Int])?;
             return Ok(Type::List(Some(ResultKind::UInt)));
         }

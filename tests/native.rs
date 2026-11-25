@@ -6269,6 +6269,10 @@ fn native_asm_reachable_matches_vm_blocks_and_bounds() {
             "print list.count(asm.block_predecessors(loop_lines, 0))\n",
             "print asm.block_predecessors(loop_lines, 0)[0]\n",
             "print list.count(asm.block_predecessors(lines, 0))\n",
+            "print list.count(asm.block_scc(loop_lines, 0))\n",
+            "print asm.block_scc(loop_lines, 0)[0]\n",
+            "print asm.block_scc(loop_lines, 0)[1]\n",
+            "print list.count(asm.block_scc(lines, 2))\n",
         ),
     );
     let vm = Command::new(env!("CARGO_BIN_EXE_galeikan"))
@@ -6292,7 +6296,7 @@ fn native_asm_reachable_matches_vm_blocks_and_bounds() {
     let native = Command::new(executable).output().unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, vm.stdout);
-    assert!(vm.stdout.ends_with(b"2\n36864\n36868\n0\n1\n36868\n0\n"));
+    assert!(vm.stdout.ends_with(b"2\n36864\n36868\n0\n1\n36868\n0\n2\n36864\n36868\n1\n"));
 
     for (name, body, expected) in [
         (
@@ -6323,6 +6327,11 @@ fn native_asm_reachable_matches_vm_blocks_and_bounds() {
         (
             "reachable-predecessors.gak",
             "print asm.block_predecessors(asm.reachable(binary.snapshot(binary.from_hex(\"90\")), 0, 0u64, 64, 1), 1)",
+            "block index out of range",
+        ),
+        (
+            "reachable-scc.gak",
+            "print asm.block_scc(asm.reachable(binary.snapshot(binary.from_hex(\"90\")), 0, 0u64, 64, 1), 1)",
             "block index out of range",
         ),
         (

@@ -6891,7 +6891,7 @@ impl Codegen {
             writeln!(self.code, "    mov {}, rax\n    call gak_native_asm_instruction_successors\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
             return Ok(Scalar::ListUInt);
         }
-        if matches!(name, "block_successors" | "block_predecessors") && args.len() == 2 {
+        if matches!(name, "block_successors" | "block_predecessors" | "block_scc") && args.len() == 2 {
             if self.expr(&args[0], scope)? != Scalar::Disassembly {
                 return Err(format!("asm.{name} expects Disassembly"));
             }

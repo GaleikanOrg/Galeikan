@@ -423,6 +423,51 @@ pub fn block_predecessors(blocks: &[Block], target: usize) -> Result<Vec<u64>, S
         .collect())
 }
 
+/// Return the strongly connected component containing `target`, in decoded
+/// block order. Only edges to blocks in this disassembly are considered.
+pub fn block_scc(blocks: &[Block], target: usize) -> Result<Vec<u64>, String> {
+    if target >= blocks.len() {
+        return Err("block index out of range".into());
+    }
+    let by_start: HashMap<u64, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.start, index))
+        .collect();
+    let mut outgoing = vec![Vec::new(); blocks.len()];
+    let mut incoming = vec![Vec::new(); blocks.len()];
+    for (index, block) in blocks.iter().enumerate() {
+        for address in &block.successors {
+            if let Some(&next) = by_start.get(address) {
+                outgoing[index].push(next);
+                incoming[next].push(index);
+            }
+        }
+    }
+    fn reachable(edges: &[Vec<usize>], start: usize) -> Vec<bool> {
+        let mut seen = vec![false; edges.len()];
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(node) = stack.pop() {
+            for &next in &edges[node] {
+                if !seen[next] {
+                    seen[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        seen
+    }
+    let forward = reachable(&outgoing, target);
+    let backward = reachable(&incoming, target);
+    Ok(blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| forward[*index] && backward[*index])
+        .map(|(_, block)| block.start)
+        .collect())
+}
+
 /// Return the known dominators of `target`, ordered from `entry` to `target`.
 /// Edges leaving the decoded graph are ignored; unreachable targets return [].
 pub fn block_dominators(blocks: &[Block], entry: usize, target: usize) -> Result<Vec<u64>, String> {
@@ -647,7 +692,7 @@ pub fn overlaps(instructions: &[&Decoded]) -> Result<Vec<bool>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_dominators, block_natural_loop, block_path, block_predecessors, blocks, blocks_with_calls, call_targets, data_refs, data_xrefs, decode, function_reachable, overlaps, reachable, ret_gadget_starts, xrefs, Block};
+    use super::{block_dominators, block_natural_loop, block_path, block_predecessors, block_scc, blocks, blocks_with_calls, call_targets, data_refs, data_xrefs, decode, function_reachable, overlaps, reachable, ret_gadget_starts, xrefs, Block};
 
     #[test]
     fn ret_gadget_candidates_require_exact_decode_and_bounded_input() {
@@ -915,6 +960,30 @@ mod tests {
         assert!(block_predecessors(&graph, 0).unwrap().is_empty());
         assert_eq!(block_predecessors(&graph, 3).unwrap(), [0x20, 0x30, 0x40]);
         assert_eq!(block_predecessors(&graph, 4).unwrap_err(), "block index out of range");
+    }
+
+    #[test]
+    fn block_scc_finds_irreducible_cycles_without_following_external_edges() {
+        let block = |start, successors: &[u64]| Block {
+            start,
+            end: start + 1,
+            first_index: 0,
+            instruction_count: 1,
+            successors: successors.to_vec(),
+            unresolved: false,
+        };
+        let graph = [
+            block(0x10, &[0x20, 0x30, 0x999]),
+            block(0x20, &[0x40]),
+            block(0x30, &[0x40]),
+            block(0x40, &[0x20, 0x30, 0x50]),
+            block(0x50, &[]),
+        ];
+        assert_eq!(block_scc(&graph, 0).unwrap(), [0x10]);
+        assert_eq!(block_scc(&graph, 1).unwrap(), [0x20, 0x30, 0x40]);
+        assert_eq!(block_scc(&graph, 2).unwrap(), [0x20, 0x30, 0x40]);
+        assert_eq!(block_scc(&graph, 4).unwrap(), [0x50]);
+        assert_eq!(block_scc(&graph, 5).unwrap_err(), "block index out of range");
     }
 
     #[test]

@@ -60,6 +60,8 @@ int32_t galeikan_asm_disassembly_block_successor(const void *handle,
 size_t galeikan_asm_disassembly_block_predecessors(const void *handle,
                                                     size_t index, uint64_t *output,
                                                     size_t capacity);
+size_t galeikan_asm_disassembly_block_scc(const void *handle, size_t index,
+                                          uint64_t *output, size_t capacity);
 size_t galeikan_asm_disassembly_block_path(const void *handle, size_t from,
                                            size_t to, uint64_t *output,
                                            size_t capacity);

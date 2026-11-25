@@ -846,6 +846,30 @@ pub unsafe extern "C" fn galeikan_asm_disassembly_block_predecessors(
     predecessors.len()
 }
 
+/// Return the known-edge strongly connected component containing `index`.
+/// Invalid indices return `usize::MAX`.
+/// # Safety
+/// `handle` must be a live disassembly handle. A non-null `output` must be
+/// writable for `capacity` `u64` values without overlapping the handle.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_disassembly_block_scc(
+    handle: *const c_void,
+    index: usize,
+    output: *mut u64,
+    capacity: usize,
+) -> usize {
+    let Some(collection) = (unsafe { handle.cast::<DecodedCollection>().as_ref() }) else {
+        return usize::MAX;
+    };
+    let Ok(component) = asm::block_scc(&collection.blocks, index) else {
+        return usize::MAX;
+    };
+    if !output.is_null() && capacity >= component.len() {
+        unsafe { ptr::copy_nonoverlapping(component.as_ptr(), output, component.len()) };
+    }
+    component.len()
+}
+
 /// Return the shortest known CFG path as block start addresses. An invalid
 /// block index returns `usize::MAX`; an unreachable target returns zero.
 /// # Safety
