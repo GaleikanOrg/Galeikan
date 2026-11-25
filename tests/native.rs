@@ -38,13 +38,13 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
     elf[0x180..0x184].copy_from_slice(b"DATA");
     let sample = s.0.join("load.elf");
     fs::write(&sample, elf).unwrap();
-    let script = s.write("load.gak", "requires { file.read }\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet report = formats.probe(binary.analyze(cli.arg(0), 4096))\nlet index = cli.int(1)\nprint formats.load_count(report)\nprint formats.load_offset_u64(report, index)\nprint formats.load_file_size_u64(report, index)\nprint formats.load_address_u64(report, index)\nprint formats.load_memory_size_u64(report, index)\nprint formats.load_flags_u64(report, index)\nprint binary.size(formats.load_data(report, index))\nprint bytes.to_hex(binary.extract(formats.load_data(report, index), 0, 4))\n");
+    let script = s.write("load.gak", "requires { file.read }\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nimport std.result\nfn missing(report: Format) -> Result<i64> = formats.load_index_at_address(report, 0x403000u64)\nlet report = formats.probe(binary.analyze(cli.arg(0), 4096))\nlet index = cli.int(1)\nprint formats.load_count(report)\nprint formats.load_index_at_address(report, formats.load_address_u64(report, index))\nprint formats.load_index_at_address(report, formats.load_address_u64(report, index) + formats.load_file_size_u64(report, index))\nprint result.message(missing(report))\nprint formats.load_offset_u64(report, index)\nprint formats.load_file_size_u64(report, index)\nprint formats.load_address_u64(report, index)\nprint formats.load_memory_size_u64(report, index)\nprint formats.load_flags_u64(report, index)\nprint binary.size(formats.load_data(report, index))\nprint bytes.to_hex(binary.extract(formats.load_data(report, index), 0, 4))\n");
     let built = s.compile(&script);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
     for (index, expected) in [
-        ("0", b"2\n256\n16\n4198400\n32\n5\n16\n47414b00\n".as_slice()),
-        ("1", b"2\n384\n8\n4202496\n16\n6\n8\n44415441\n".as_slice()),
+        ("0", b"2\n0\n0\nno ELF load segment covers address\n256\n16\n4198400\n32\n5\n16\n47414b00\n".as_slice()),
+        ("1", b"2\n1\n1\nno ELF load segment covers address\n384\n8\n4202496\n16\n6\n8\n44415441\n".as_slice()),
     ] {
         for engine in ["ast", "vm", "native"] {
             let output = if engine == "native" {
@@ -87,7 +87,7 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
                 .arg("--").arg(&big_endian).arg("0").output().unwrap()
         };
         assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, b"1\n256\n4\n134512640\n8\n5\n4\n47414b00\n", "{engine}");
+        assert_eq!(output.stdout, b"1\n0\n0\nno ELF load segment covers address\n256\n4\n134512640\n8\n5\n4\n47414b00\n", "{engine}");
     }
     for engine in ["ast", "vm", "native"] {
         let output = if engine == "native" {

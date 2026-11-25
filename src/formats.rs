@@ -644,6 +644,18 @@ impl FormatReport {
         }
     }
 
+    pub fn load_index_at_address(&self, address: u64) -> Result<usize, String> {
+        self.load_count()?;
+        self.elf_load_segments
+            .iter()
+            .position(|segment| {
+                address
+                    .checked_sub(segment.virtual_address)
+                    .is_some_and(|relative| relative < segment.memory_size)
+            })
+            .ok_or_else(|| "no ELF load segment covers address".into())
+    }
+
     pub fn load_data_range(
         &self,
         captured_len: usize,
@@ -5236,6 +5248,17 @@ mod tests {
         assert_eq!(report.load_field_u64(0, "load_address_u64").unwrap(), 0x401000);
         assert_eq!(report.load_field_u64(0, "load_memory_size_u64").unwrap(), 32);
         assert_eq!(report.load_field_u64(0, "load_flags_u64").unwrap(), 5);
+        assert_eq!(report.load_index_at_address(0x401000).unwrap(), 0);
+        assert_eq!(report.load_index_at_address(0x401010).unwrap(), 0);
+        assert_eq!(report.load_index_at_address(0x40101f).unwrap(), 0);
+        assert_eq!(
+            report.load_index_at_address(0x401020).unwrap_err(),
+            "no ELF load segment covers address"
+        );
+        assert_eq!(
+            report.load_index_at_address(u64::MAX).unwrap_err(),
+            "no ELF load segment covers address"
+        );
         assert_eq!(report.load_data_range(bytes.len(), 0).unwrap(), (0x100, 0x110, 0x401000));
         assert!(report.load_data_range(0x108, 0).unwrap_err().contains("captured Source"));
         assert!(report.load_field_u64(1, "load_address_u64").unwrap_err().contains("index"));

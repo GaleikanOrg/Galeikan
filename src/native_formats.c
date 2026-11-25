@@ -490,6 +490,28 @@ uint64_t gak_native_formats_load_field_u64(const void *value, int64_t index, uin
         default: gak_format_fail("unknown ELF load segment field"); return 0;
     }
 }
+int64_t gak_native_formats_load_index_at_address(const void *value, uint64_t address) {
+    gak_formats_error = NULL;
+    const GakFormat *format = value;
+    if (!format || format->kind != 2) {
+        gak_format_fail("ELF load segments require an ELF image");
+        return -1;
+    }
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    int64_t ordinal = 0;
+    for (uint64_t at_index = 0; at_index < format->program_count; at_index++) {
+        uint64_t at = format->program_table + at_index * format->program_stride;
+        if (gak_number(bytes, at, 4, format->big_endian) != 1) continue;
+        uint64_t start = gak_number(bytes, at + (width == 4 ? 8 : 16), width, format->big_endian);
+        uint64_t size = gak_number(bytes, at + (width == 4 ? 20 : 40), width, format->big_endian);
+        if (address >= start && address - start < size) return ordinal;
+        ordinal++;
+    }
+    gak_format_fail("no ELF load segment covers address");
+    return -1;
+}
 const void *gak_native_formats_kind(const void *value) {
     return ((const GakFormat *)value)->kind == 1 ? &text_pe : &text_elf;
 }

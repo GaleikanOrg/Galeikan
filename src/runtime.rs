@@ -7015,6 +7015,12 @@ impl Runtime {
                 i64::try_from(report.load_count()?)
                     .map_err(|_| "ELF load segment count outside i64 range")?,
             )),
+            ("load_index_at_address", [Value::Format(_, report), address]) => {
+                let index = report.load_index_at_address(address.as_uint()?)?;
+                Ok(Value::Int(
+                    i64::try_from(index).map_err(|_| "ELF load segment index outside i64 range")?,
+                ))
+            }
             (
                 "load_offset_u64" | "load_file_size_u64" | "load_address_u64"
                 | "load_memory_size_u64" | "load_flags_u64",
@@ -9414,6 +9420,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "bits") => (&[Format], Int),
         ("formats", "signal") => (&[Format, Str], Str),
         ("formats", "count" | "load_count") => (&[Format], Int),
+        ("formats", "load_index_at_address") => (&[Format, UInt], Int),
         ("formats", "load_offset_u64" | "load_file_size_u64" | "load_address_u64" | "load_memory_size_u64" | "load_flags_u64") => (&[Format, Int], UInt),
         ("formats", "load_data") => (&[Format, Int], Source),
         ("formats", "import_count" | "delay_import_count") => (&[Format], Int),

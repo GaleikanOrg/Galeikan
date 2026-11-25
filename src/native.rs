@@ -5102,6 +5102,20 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_load_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
+            ("load_index_at_address", [report, address]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.load_index_at_address expects Format".into());
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(address, scope)? != Scalar::UInt {
+                    return Err("formats.load_index_at_address address must be u64".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_formats_load_index_at_address\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                return Ok(Scalar::Int);
+            }
             (
                 "load_offset_u64" | "load_file_size_u64" | "load_address_u64"
                 | "load_memory_size_u64" | "load_flags_u64",
