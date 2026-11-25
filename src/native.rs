@@ -6080,6 +6080,14 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_formats_entry_view", self.arg0(), report_slot * 8, self.arg1()).unwrap();
                 return self.formats_range_result();
             }
+            ("resource_directory_view", [report]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.resource_directory_view expects Format".into());
+                }
+                self.uses_formats = true;
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_resource_directory_view", self.arg0()).unwrap();
+                return self.formats_range_result();
+            }
             ("rva" | "va" | "va_u64" | "pe_va", [report, address, count]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));

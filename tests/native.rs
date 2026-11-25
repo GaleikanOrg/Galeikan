@@ -3539,6 +3539,84 @@ fn pe_tls_and_clr_signals_match_all_execution_modes() {
 }
 
 #[test]
+fn pe_resource_directory_view_matches_all_execution_modes() {
+    let s = Sandbox::new();
+    let mut pe = vec![0_u8; 0x400];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    pe[0x86..0x88].copy_from_slice(&1_u16.to_le_bytes());
+    pe[0x94..0x96].copy_from_slice(&0xf0_u16.to_le_bytes());
+    pe[0x98..0x9a].copy_from_slice(&0x20b_u16.to_le_bytes());
+    pe[0x98 + 60..0x98 + 64].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[0x98 + 108..0x98 + 112].copy_from_slice(&3_u32.to_le_bytes());
+    let directory = 0x98 + 112 + 2 * 8;
+    pe[directory..directory + 4].copy_from_slice(&0x10c0_u32.to_le_bytes());
+    pe[directory + 4..directory + 8].copy_from_slice(&24_u32.to_le_bytes());
+    let section = 0x98 + 0xf0;
+    pe[section..section + 6].copy_from_slice(b".rsrc\0");
+    pe[section + 8..section + 12].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[section + 12..section + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
+    pe[section + 16..section + 20].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[section + 20..section + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[0x2c0..0x2d8].copy_from_slice(&[0x42; 24]);
+    let mut absent = pe.clone();
+    absent[directory..directory + 8].fill(0);
+    let mut incomplete = pe.clone();
+    incomplete[directory + 4..directory + 8].fill(0);
+    let hex = pe.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let absent_hex = absent
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let incomplete_hex = incomplete
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let script = s.write(
+        "pe-resources.gak",
+        &format!("from std.binary import from_hex, snapshot, size, sha256\nfrom std.formats import probe, signal, resource_directory_view\nfrom std.result import is_error\nfn resource(report: Format) -> Result<Source> = resource_directory_view(report)\nlet report = probe(snapshot(from_hex(\"{hex}\")))\nlet absent = probe(snapshot(from_hex(\"{absent_hex}\")))\nlet incomplete = probe(snapshot(from_hex(\"{incomplete_hex}\")))\nlet data = resource_directory_view(report)\nprint signal(report, \"pe.resource_directory\")\nprint size(data)\nprint sha256(data)\nprint signal(absent, \"pe.resource_directory\")\nprint is_error(resource(absent))\nprint signal(incomplete, \"pe.resource_directory\")\nprint is_error(resource(incomplete))\n"),
+    );
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let mut expected = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.starts_with(b"present\n24\n"));
+        if let Some(reference) = &expected {
+            assert_eq!(&output.stdout, reference);
+        } else {
+            expected = Some(output.stdout);
+        }
+    }
+    if gcc_available() {
+        let built = s.compile(&script);
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable).output().unwrap();
+        assert!(
+            native.status.success(),
+            "{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(native.stdout, expected.unwrap());
+    }
+}
+
+#[test]
 fn pe_tls_callbacks_match_all_execution_modes() {
     let s = Sandbox::new();
     let mut pe = vec![0_u8; 0x400];

@@ -340,6 +340,7 @@ pub struct FormatReport {
     pe_import_directory: Result<Option<(u64, u64)>, String>,
     pe_delay_import_directory: Result<Option<(u64, u64)>, String>,
     pe_export_directory: Result<Option<(u64, u64)>, String>,
+    pe_resource_directory: Result<Option<(NumericField, u64)>, String>,
     pe_relocation_directory: Result<Option<(u64, u64)>, String>,
     pe_certificate_directory: Result<Option<(u64, u64)>, String>,
     pe_debug_directory: Result<Option<(u64, u64)>, String>,
@@ -754,18 +755,25 @@ impl FormatReport {
                     "absent"
                 }
             }
-            "pe.tls_directory" | "pe.clr_directory" => {
+            "pe.tls_directory" | "pe.clr_directory" | "pe.resource_directory" => {
                 if !pe {
                     "not_applicable"
                 } else {
-                    let directory = if name == "pe.tls_directory" {
-                        &self.pe_tls_directory
+                    let status = if name == "pe.resource_directory" {
+                        self.pe_resource_directory
+                            .as_ref()
+                            .map(|value| value.is_some())
                     } else {
-                        &self.pe_clr_directory
+                        let directory = if name == "pe.tls_directory" {
+                            &self.pe_tls_directory
+                        } else {
+                            &self.pe_clr_directory
+                        };
+                        directory.as_ref().map(|value| value.is_some())
                     };
-                    match directory {
-                        Ok(Some(_)) => "present",
-                        Ok(None) => "absent",
+                    match status {
+                        Ok(true) => "present",
+                        Ok(false) => "absent",
                         Err(_) => "unknown",
                     }
                 }
@@ -857,6 +865,11 @@ impl FormatReport {
                 .map(|section| section.flags_field),
             "pe.tls_directory" => self.pe_tls_directory.as_ref().ok().copied().flatten(),
             "pe.clr_directory" => self.pe_clr_directory.as_ref().ok().copied().flatten(),
+            "pe.resource_directory" => self
+                .pe_resource_directory
+                .as_ref()
+                .ok()
+                .and_then(|value| value.as_ref().map(|entry| entry.0)),
             "elf.et_dyn" => self.field("file_type"),
             "elf.gnu_stack_nx" => self.field("gnu_stack_flags"),
             "elf.bind_now" => self.elf_bind_now.field(),
@@ -3365,6 +3378,26 @@ impl FormatReport {
         Ok((file_start, file_end))
     }
 
+    pub fn pe_resource_directory_range(
+        &self,
+        captured_len: usize,
+    ) -> Result<(usize, usize, u64), String> {
+        if !self.name.starts_with("PE") {
+            return Err("PE resources require a PE image".into());
+        }
+        let (field, size) = self
+            .pe_resource_directory
+            .as_ref()
+            .map_err(Clone::clone)?
+            .ok_or("PE resource directory is absent")?;
+        if size < 16 || size > 16 * 1024 * 1024 {
+            return Err("PE resource directory size is outside the 16 B to 16 MiB limit".into());
+        }
+        let size = usize::try_from(size).map_err(|_| "PE resource directory size overflow")?;
+        let (start, end) = self.pe_rva_range(captured_len, field.value, size)?;
+        Ok((start, end, field.value))
+    }
+
     pub fn pe_offset_rva(&self, captured_len: usize, offset: usize) -> Result<u64, String> {
         if !self.name.starts_with("PE") {
             return Err("formats.offset_rva requires a PE image".into());
@@ -3989,6 +4022,20 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
             _ => Ok(Some((rva, size))),
         }
     })();
+    let pe_resource_directory = pe_directory_indicator(
+        bytes,
+        optional,
+        optional_size,
+        directory_count_offset,
+        export_directory_offset,
+        2,
+        "resource",
+    )
+    .and_then(|field| {
+        field
+            .map(|field| Ok((field, number(bytes, field.offset + 4, 4, false)?)))
+            .transpose()
+    });
     let pe_tls_directory = pe_directory_indicator(
         bytes,
         optional,
@@ -4103,6 +4150,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         pe_import_directory,
         pe_delay_import_directory,
         pe_export_directory,
+        pe_resource_directory,
         pe_relocation_directory,
         pe_certificate_directory,
         pe_debug_directory,
@@ -4542,6 +4590,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         pe_import_directory: Ok(None),
         pe_delay_import_directory: Ok(None),
         pe_export_directory: Ok(None),
+        pe_resource_directory: Ok(None),
         pe_relocation_directory: Ok(None),
         pe_certificate_directory: Ok(None),
         pe_debug_directory: Ok(None),
@@ -5690,6 +5739,55 @@ mod tests {
             assert_eq!(incomplete.signal("pe.tls_directory").unwrap(), "unknown");
             assert_eq!(incomplete.signal("pe.clr_directory").unwrap(), "absent");
         }
+    }
+
+    #[test]
+    fn pe_resource_directory_view_maps_declared_bytes_and_rejects_invalid_ranges() {
+        for plus in [false, true] {
+            let mut bytes = pe_with_exports(plus);
+            let first = if plus { 112 } else { 96 };
+            let count = if plus { 108 } else { 92 };
+            bytes[0x98 + count..0x98 + count + 4].copy_from_slice(&3_u32.to_le_bytes());
+            let directory = 0x98 + first + 2 * 8;
+            bytes[directory..directory + 4].copy_from_slice(&0x10c0_u32.to_le_bytes());
+            bytes[directory + 4..directory + 8].copy_from_slice(&24_u32.to_le_bytes());
+            bytes[0x2c0..0x2d8].copy_from_slice(&[0x42; 24]);
+            let report = probe(&bytes).unwrap();
+            assert_eq!(report.signal("pe.resource_directory").unwrap(), "present");
+            assert_eq!(
+                report.signal_field("pe.resource_directory").unwrap().offset,
+                directory
+            );
+            assert_eq!(
+                report.pe_resource_directory_range(bytes.len()).unwrap(),
+                (0x2c0, 0x2d8, 0x10c0)
+            );
+
+            bytes[directory..directory + 8].fill(0);
+            let absent = probe(&bytes).unwrap();
+            assert_eq!(absent.signal("pe.resource_directory").unwrap(), "absent");
+            assert!(absent.pe_resource_directory_range(bytes.len()).is_err());
+
+            bytes[directory..directory + 4].copy_from_slice(&0x10c0_u32.to_le_bytes());
+            let incomplete = probe(&bytes).unwrap();
+            assert_eq!(incomplete.signal("pe.resource_directory").unwrap(), "unknown");
+            assert!(incomplete.pe_resource_directory_range(bytes.len()).is_err());
+
+            bytes[directory + 4..directory + 8].copy_from_slice(&24_u32.to_le_bytes());
+            assert!(probe(&bytes)
+                .unwrap()
+                .pe_resource_directory_range(0x2c8)
+                .is_err());
+            bytes[directory + 4..directory + 8]
+                .copy_from_slice(&(16 * 1024 * 1024 + 1_u32).to_le_bytes());
+            assert!(probe(&bytes)
+                .unwrap()
+                .pe_resource_directory_range(bytes.len())
+                .is_err());
+        }
+        let elf = probe(&elf64_with_load()).unwrap();
+        assert_eq!(elf.signal("pe.resource_directory").unwrap(), "not_applicable");
+        assert!(elf.pe_resource_directory_range(0x400).is_err());
     }
 
     #[test]

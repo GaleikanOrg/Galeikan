@@ -158,6 +158,7 @@ print write("output.bin", modified)
 | `export_name`, `export_target`, `export_kind`, `export_summary`, `export_ordinal`, `export_address`, `export_view` | Inspect an export's name, target/forwarder, kind, ordinal, address, summary, or backing source view. |
 | `dependency_count`, `delay_dependency_count`, `needed_count`, `dependency_name`, `delay_dependency_name`, `needed_name` | Count and name PE normal/delayed dependencies or ELF `DT_NEEDED` libraries. |
 | `certificate_count`, `certificate_data` | Count PE certificate entries and return bounded certificate bytes; no trust-chain validation is performed. |
+| `resource_directory_view` | Return the declared PE resource-directory bytes as an RVA-aware `Source` view. The view is limited to 16 MiB and must be fully file-backed; this raw API does not enumerate resource names or payloads. `signal(report, "pe.resource_directory")` reports declaration status and retains header-field evidence. |
 | `debug_count`, `debug_kind`, `debug_type`, `debug_size`, `debug_timestamp`, `debug_data` | Count and inspect PE debug directory entries and their data. |
 | `debug_pdb_path`, `debug_pdb_guid`, `debug_pdb_age` | Read CodeView RSDS PDB identity fields when present. |
 | `tls_callback_count`, `tls_callback_address_u64` | Count PE TLS callbacks and report their declared addresses. |

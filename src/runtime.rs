@@ -7134,6 +7134,13 @@ impl Runtime {
                     source.clone(), start, end, address,
                 )?)))
             }
+            ("resource_directory_view", [Value::Format(source, report)]) => {
+                let (start, end, rva) =
+                    report.pe_resource_directory_range(source.bytes().len())?;
+                Ok(Value::Source(Arc::new(Source::rva_view(
+                    source.clone(), start, end, rva,
+                )?)))
+            }
             ("import_count", [Value::Format(source, report)]) => Ok(Value::Int(
                 i64::try_from(report.imports(source.bytes())?.len())
                     .map_err(|_| "import count outside i64 range")?,
@@ -9556,6 +9563,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "load_index_at_address") => (&[Format, UInt], Int),
         ("formats", "load_offset_u64" | "load_file_size_u64" | "load_address_u64" | "load_memory_size_u64" | "load_flags_u64") => (&[Format, Int], UInt),
         ("formats", "load_data") => (&[Format, Int], Source),
+        ("formats", "resource_directory_view") => (&[Format], Source),
         ("formats", "import_count" | "delay_import_count") => (&[Format], Int),
         ("formats", "import_fingerprint" | "dependency_fingerprint") => (&[Format], Str),
         ("formats", "export_count") => (&[Format], Int),

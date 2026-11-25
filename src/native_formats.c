@@ -3885,6 +3885,30 @@ static int gak_pe_directory_status(const GakFormat *format, unsigned index,
     return 1;
 }
 
+void *gak_native_formats_resource_directory_view(const void *value) {
+    const GakFormat *format = value;
+    gak_formats_error = NULL;
+    if (!format || format->kind != 1) {
+        gak_format_fail("PE resources require a PE image"); return NULL;
+    }
+    uint64_t field_at = 0, rva = 0;
+    int status = gak_pe_directory_status(format, 2u, &field_at, &rva);
+    if (status == 0) {
+        gak_format_fail("PE resource directory is absent"); return NULL;
+    }
+    if (status != 1) {
+        gak_format_fail("incomplete PE resource directory"); return NULL;
+    }
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t size = gak_number(bytes, field_at + 4, 4, 0);
+    if (size < 16 || size > 16u * 1024u * 1024u) {
+        gak_format_fail("PE resource directory size is outside the 16 B to 16 MiB limit");
+        return NULL;
+    }
+    return gak_pe_rva(format, rva, size);
+}
+
 static int gak_pe_tls_number(const GakFormat *format, uint64_t rva,
                              unsigned width, uint64_t *value) {
     GakFormatRange *range = gak_pe_rva(format, rva, width);
@@ -5333,8 +5357,10 @@ const void *gak_native_formats_signal(const void *value, const void *name) {
                                    (const void *)&text_not_applicable;
     }
     if (gak_format_name(name, "pe.tls_directory") ||
+        gak_format_name(name, "pe.resource_directory") ||
         gak_format_name(name, "pe.clr_directory")) {
-        unsigned index = gak_format_name(name, "pe.tls_directory") ? 9u : 14u;
+        unsigned index = gak_format_name(name, "pe.tls_directory") ? 9u :
+                         gak_format_name(name, "pe.resource_directory") ? 2u : 14u;
         int status = gak_pe_directory_status(format, index, NULL, NULL);
         return status == -1 ? (const void *)&text_not_applicable :
                status == 2 ? (const void *)&text_unknown : gak_format_status(status == 1);
@@ -5406,8 +5432,10 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
         }
         if (!width) return NULL;
     } else if (gak_format_name(name, "pe.tls_directory") ||
+               gak_format_name(name, "pe.resource_directory") ||
                gak_format_name(name, "pe.clr_directory")) {
-        unsigned index = gak_format_name(name, "pe.tls_directory") ? 9u : 14u;
+        unsigned index = gak_format_name(name, "pe.tls_directory") ? 9u :
+                         gak_format_name(name, "pe.resource_directory") ? 2u : 14u;
         if (gak_pe_directory_status(format, index, &offset, &number) != 1) return NULL;
         width = 4;
     } else if (gak_format_name(name, "elf.et_dyn")) {
