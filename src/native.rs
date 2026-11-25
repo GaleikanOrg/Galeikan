@@ -5093,6 +5093,40 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("load_count", [report]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.load_count expects Format".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_load_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
+                return Ok(Scalar::Int);
+            }
+            (
+                "load_offset_u64" | "load_file_size_u64" | "load_address_u64"
+                | "load_memory_size_u64" | "load_flags_u64",
+                [report, index],
+            ) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                self.uses_formats = true;
+                let field = match name {
+                    "load_offset_u64" => 0,
+                    "load_file_size_u64" => 1,
+                    "load_address_u64" => 2,
+                    "load_memory_size_u64" => 3,
+                    _ => 4,
+                };
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {field}\n    call gak_native_formats_load_field_u64\n    mov r10, rax\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    test rax, rax\n    jz {ready}\n    jmp gak_analyze_error_dynamic\n{ready}:\n    mov rax, r10", self.arg0(), report_slot * 8, self.arg1(), self.arg2()).unwrap();
+                return Ok(Scalar::UInt);
+            }
             ("symbol_count" | "static_symbol_count", [report]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));

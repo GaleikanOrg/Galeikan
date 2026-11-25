@@ -441,6 +441,46 @@ void *gak_native_formats_probe(const void *source_pointer) {
 
 uint64_t gak_native_formats_bits(const void *value) { return ((const GakFormat *)value)->bits; }
 uint64_t gak_native_formats_count(const void *value) { return ((const GakFormat *)value)->sections; }
+int64_t gak_native_formats_load_count(const void *value) {
+    gak_formats_error = NULL;
+    const GakFormat *format = value;
+    if (!format || format->kind != 2) {
+        gak_format_fail("ELF load segments require an ELF image");
+        return -1;
+    }
+    return (int64_t)format->load_count;
+}
+uint64_t gak_native_formats_load_field_u64(const void *value, int64_t index, uint64_t field) {
+    gak_formats_error = NULL;
+    const GakFormat *format = value;
+    if (!format || format->kind != 2) {
+        gak_format_fail("ELF load segments require an ELF image");
+        return 0;
+    }
+    if (index < 0 || (uint64_t)index >= format->load_count) {
+        gak_format_fail("ELF load segment index out of range");
+        return 0;
+    }
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    uint64_t ordinal = 0;
+    for (uint64_t at_index = 0; at_index < format->program_count; at_index++) {
+        uint64_t at = format->program_table + at_index * format->program_stride;
+        if (gak_number(bytes, at, 4, format->big_endian) != 1) continue;
+        if (ordinal++ != (uint64_t)index) continue;
+        switch (field) {
+            case 0: return gak_number(bytes, at + (width == 4 ? 4 : 8), width, format->big_endian);
+            case 1: return gak_number(bytes, at + (width == 4 ? 16 : 32), width, format->big_endian);
+            case 2: return gak_number(bytes, at + (width == 4 ? 8 : 16), width, format->big_endian);
+            case 3: return gak_number(bytes, at + (width == 4 ? 20 : 40), width, format->big_endian);
+            case 4: return gak_number(bytes, at + (width == 4 ? 24 : 4), 4, format->big_endian);
+            default: gak_format_fail("unknown ELF load segment field"); return 0;
+        }
+    }
+    gak_format_fail("ELF load segment index out of range");
+    return 0;
+}
 const void *gak_native_formats_kind(const void *value) {
     return ((const GakFormat *)value)->kind == 1 ? &text_pe : &text_elf;
 }

@@ -621,6 +621,29 @@ impl FormatReport {
         }
     }
 
+    pub fn load_count(&self) -> Result<usize, String> {
+        if self.kind() != "elf" {
+            return Err("ELF load segments require an ELF image".into());
+        }
+        Ok(self.elf_load_segments.len())
+    }
+
+    pub fn load_field_u64(&self, index: usize, field: &str) -> Result<u64, String> {
+        self.load_count()?;
+        let segment = self
+            .elf_load_segments
+            .get(index)
+            .ok_or("ELF load segment index out of range")?;
+        match field {
+            "load_offset_u64" => Ok(segment.file_offset as u64),
+            "load_file_size_u64" => Ok(segment.file_size),
+            "load_address_u64" => Ok(segment.virtual_address),
+            "load_memory_size_u64" => Ok(segment.memory_size),
+            "load_flags_u64" => Ok(segment.flags as u64),
+            _ => Err("unknown ELF load segment field".into()),
+        }
+    }
+
     pub fn overlay_range(&self, captured_size: usize) -> Result<(usize, usize), String> {
         let start = usize::try_from(self.declared_file_end)
             .map_err(|_| "declared binary extent outside address space")?;
@@ -5176,6 +5199,19 @@ mod tests {
         bytes[104..112].copy_from_slice(&32_u64.to_le_bytes());
         bytes[0x100..0x104].copy_from_slice(b"GAK\0");
         bytes
+    }
+
+    #[test]
+    fn elf_load_segment_fields_are_bounded_and_preserve_declared_values() {
+        let bytes = elf64_with_load();
+        let report = probe(&bytes).unwrap();
+        assert_eq!(report.load_count().unwrap(), 1);
+        assert_eq!(report.load_field_u64(0, "load_offset_u64").unwrap(), 0x100);
+        assert_eq!(report.load_field_u64(0, "load_file_size_u64").unwrap(), 16);
+        assert_eq!(report.load_field_u64(0, "load_address_u64").unwrap(), 0x401000);
+        assert_eq!(report.load_field_u64(0, "load_memory_size_u64").unwrap(), 32);
+        assert_eq!(report.load_field_u64(0, "load_flags_u64").unwrap(), 5);
+        assert!(report.load_field_u64(1, "load_address_u64").unwrap_err().contains("index"));
     }
 
     #[test]

@@ -1,0 +1,18 @@
+# Inspect ELF PT_LOAD ranges without executing the input.
+# Run with: galeikan run examples/elf_load_segments.gak --allow-read <directory> -- <elf-file>
+requires { file.read }
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 67108864))
+print "ELF PT_LOAD segments"
+print "offset / file size / virtual address / memory size / flags"
+for index in iter.range(formats.load_count(report)) {
+    print formats.load_offset_u64(report, index)
+    print formats.load_file_size_u64(report, index)
+    print formats.load_address_u64(report, index)
+    print formats.load_memory_size_u64(report, index)
+    print formats.load_flags_u64(report, index)
+}

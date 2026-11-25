@@ -10,6 +10,97 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let mut elf = vec![0_u8; 0x200];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4..7].copy_from_slice(&[2, 1, 1]);
+    elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    elf[24..32].copy_from_slice(&0x401000_u64.to_le_bytes());
+    elf[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    elf[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    elf[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    elf[56..58].copy_from_slice(&3_u16.to_le_bytes());
+    elf[64..68].copy_from_slice(&4_u32.to_le_bytes());
+    for (at, offset, address, file_size, memory_size, flags) in [
+        (120, 0x100_u64, 0x401000_u64, 16_u64, 32_u64, 5_u32),
+        (176, 0x180_u64, 0x402000_u64, 8_u64, 16_u64, 6_u32),
+    ] {
+        elf[at..at + 4].copy_from_slice(&1_u32.to_le_bytes());
+        elf[at + 4..at + 8].copy_from_slice(&flags.to_le_bytes());
+        elf[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+        elf[at + 16..at + 24].copy_from_slice(&address.to_le_bytes());
+        elf[at + 32..at + 40].copy_from_slice(&file_size.to_le_bytes());
+        elf[at + 40..at + 48].copy_from_slice(&memory_size.to_le_bytes());
+    }
+    let sample = s.0.join("load.elf");
+    fs::write(&sample, elf).unwrap();
+    let script = s.write("load.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet report = formats.probe(binary.analyze(cli.arg(0), 4096))\nlet index = cli.int(1)\nprint formats.load_count(report)\nprint formats.load_offset_u64(report, index)\nprint formats.load_file_size_u64(report, index)\nprint formats.load_address_u64(report, index)\nprint formats.load_memory_size_u64(report, index)\nprint formats.load_flags_u64(report, index)\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (index, expected) in [
+        ("0", b"2\n256\n16\n4198400\n32\n5\n".as_slice()),
+        ("1", b"2\n384\n8\n4202496\n16\n6\n".as_slice()),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            };
+            assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected, "{engine} index {index}");
+        }
+    }
+    let mut elf32 = vec![0_u8; 0x200];
+    elf32[0..4].copy_from_slice(b"\x7fELF");
+    elf32[4..7].copy_from_slice(&[1, 2, 1]);
+    elf32[20..24].copy_from_slice(&1_u32.to_be_bytes());
+    elf32[24..28].copy_from_slice(&0x0804_8000_u32.to_be_bytes());
+    elf32[28..32].copy_from_slice(&52_u32.to_be_bytes());
+    elf32[40..42].copy_from_slice(&52_u16.to_be_bytes());
+    elf32[42..44].copy_from_slice(&32_u16.to_be_bytes());
+    elf32[44..46].copy_from_slice(&1_u16.to_be_bytes());
+    elf32[52..56].copy_from_slice(&1_u32.to_be_bytes());
+    elf32[56..60].copy_from_slice(&0x100_u32.to_be_bytes());
+    elf32[60..64].copy_from_slice(&0x0804_8000_u32.to_be_bytes());
+    elf32[68..72].copy_from_slice(&4_u32.to_be_bytes());
+    elf32[72..76].copy_from_slice(&8_u32.to_be_bytes());
+    elf32[76..80].copy_from_slice(&5_u32.to_be_bytes());
+    let big_endian = s.0.join("big-endian.elf");
+    fs::write(&big_endian, elf32).unwrap();
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&big_endian).arg("0").output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&big_endian).arg("0").output().unwrap()
+        };
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"1\n256\n4\n134512640\n8\n5\n", "{engine}");
+    }
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&sample).arg("2").output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&sample).arg("2").output().unwrap()
+        };
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ELF load segment index out of range"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
 fn native_check_reports_codegen_support_without_writing_an_executable() {
     let sandbox = Sandbox::new();
     let script = sandbox.write("checked.gak", "print 42\n");
