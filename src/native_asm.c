@@ -969,8 +969,46 @@ uint64_t gak_native_asm_number(const GakAsmInstruction *instruction, uint32_t ki
         case 9: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 2);
         case 10: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 3);
         case 11: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 4);
+        case 12: return galeikan_asm_instruction_memory_count(instruction->decoded);
         default:
             gak_asm_fail("unknown instruction numeric field");
             return 0;
     }
+}
+
+uint64_t gak_native_asm_memory_number(const GakAsmInstruction *instruction,
+                                      int64_t index, uint32_t kind) {
+    gak_asm_error = NULL;
+    if (!instruction || index < 0 ||
+        (uint64_t)index >= galeikan_asm_instruction_memory_count(instruction->decoded)) {
+        gak_asm_fail("memory access index out of range");
+        return 0;
+    }
+    uint64_t value = 0;
+    if (!galeikan_asm_instruction_memory_number(instruction->decoded,
+                                                (size_t)index, kind, &value)) {
+        gak_asm_fail("cannot read Instruction memory access");
+        return 0;
+    }
+    return value;
+}
+
+uint8_t *gak_native_asm_memory_text(const GakAsmInstruction *instruction,
+                                    int64_t index, uint32_t kind) {
+    gak_asm_error = NULL;
+    if (!instruction || index < 0 ||
+        (uint64_t)index >= galeikan_asm_instruction_memory_count(instruction->decoded)) {
+        gak_asm_fail("memory access index out of range");
+        return NULL;
+    }
+    size_t length = galeikan_asm_instruction_memory_text(instruction->decoded,
+                                                         (size_t)index, kind, NULL, 0);
+    uint8_t *box = gak_asm_box_text(NULL, length);
+    if (!box) return NULL;
+    if (galeikan_asm_instruction_memory_text(instruction->decoded, (size_t)index,
+                                             kind, box + sizeof(uint64_t), length) != length) {
+        gak_asm_fail("cannot copy Instruction memory access");
+        return NULL;
+    }
+    return box;
 }

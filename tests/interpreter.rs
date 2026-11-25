@@ -6821,6 +6821,7 @@ fn x86_instructions_keep_source_context_in_ast_vm_bundles_and_python_calls() {
     assert_eq!(value["value"]["size"], 5);
     assert_eq!(value["value"]["memory_write"], true);
     assert_eq!(value["value"]["implicit_stack_delta"], -8);
+    assert_eq!(value["value"]["memory_accesses"][0]["kind"], "write");
     assert!(value["value"]["origin"]
         .as_str()
         .unwrap()

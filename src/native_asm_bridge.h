@@ -89,6 +89,15 @@ int32_t galeikan_asm_instruction_register_usage_complete(const void *handle);
 /* kind: 1=memory read, 2=memory write, 3=memory usage complete,
  * 4=implicit stack-pointer delta. */
 int64_t galeikan_asm_instruction_analysis(const void *handle, uint32_t kind);
+size_t galeikan_asm_instruction_memory_count(const void *handle);
+/* Numeric kind: 1=scale, 2=unsigned displacement, 3=size,
+ * 4=signed view of displacement bits. */
+int32_t galeikan_asm_instruction_memory_number(const void *handle, size_t index,
+                                               uint32_t kind, uint64_t *output);
+/* Text kind: 1=access, 2=segment, 3=base, 4=index register. */
+size_t galeikan_asm_instruction_memory_text(const void *handle, size_t index,
+                                            uint32_t kind, uint8_t *output,
+                                            size_t capacity);
 size_t galeikan_asm_instruction_text(const void *handle, uint8_t *output, size_t capacity);
 size_t galeikan_asm_instruction_mnemonic(const void *handle, uint8_t *output, size_t capacity);
 size_t galeikan_asm_instruction_flow(const void *handle, uint8_t *output, size_t capacity);

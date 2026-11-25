@@ -1,5 +1,6 @@
 import std.asm
 import std.binary
+import std.iter
 
 let code = binary.snapshot(binary.from_hex("48 8b 43 08 48 89 43 08 50 c3"))
 let instructions = asm.linear_source(code, 0, 0x401000u64, 64, 4)
@@ -9,4 +10,12 @@ for instruction in instructions {
     print asm.memory_read(instruction)
     print asm.memory_write(instruction)
     print asm.implicit_stack_delta(instruction)
+    for index in iter.range(0, asm.memory_access_count(instruction)) {
+        print asm.memory_access_kind(instruction, index)
+        print asm.memory_access_base(instruction, index)
+        print asm.memory_access_index(instruction, index)
+        print asm.memory_access_scale(instruction, index)
+        print asm.memory_access_displacement_i64(instruction, index)
+        print asm.memory_access_size(instruction, index)
+    }
 }

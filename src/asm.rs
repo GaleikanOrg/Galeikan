@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use iced_x86::{
     Decoder, DecoderOptions, FlowControl, Formatter, InstructionInfoFactory,
-    InstructionInfoOptions, IntelFormatter, OpAccess, OpKind, RflagsBits,
+    InstructionInfoOptions, IntelFormatter, OpAccess, OpKind, Register, RflagsBits,
 };
 
 pub const MAX_DISASSEMBLY: usize = 10_000;
@@ -72,7 +72,27 @@ pub struct Decoded {
     pub memory_read: bool,
     pub memory_write: bool,
     pub memory_usage_complete: bool,
+    pub memory_accesses: Vec<MemoryAccess>,
     pub implicit_stack_delta: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct MemoryAccess {
+    pub kind: &'static str,
+    pub segment: String,
+    pub base: String,
+    pub index: String,
+    pub scale: i64,
+    pub displacement: u64,
+    pub size: i64,
+}
+
+fn register_name(register: Register) -> String {
+    if register == Register::None {
+        String::new()
+    } else {
+        format!("{register:?}").to_ascii_lowercase()
+    }
 }
 
 #[derive(Debug)]
@@ -199,6 +219,27 @@ impl DecodeContext {
                 OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
             )
         });
+        let memory_accesses = info
+            .used_memory()
+            .iter()
+            .map(|memory| MemoryAccess {
+                kind: match memory.access() {
+                    OpAccess::Read => "read",
+                    OpAccess::Write => "write",
+                    OpAccess::CondRead => "cond_read",
+                    OpAccess::CondWrite => "cond_write",
+                    OpAccess::ReadWrite => "read_write",
+                    OpAccess::ReadCondWrite => "read_cond_write",
+                    _ => "none",
+                },
+                segment: register_name(memory.segment()),
+                base: register_name(memory.base()),
+                index: register_name(memory.index()),
+                scale: i64::from(memory.scale()),
+                displacement: memory.displacement(),
+                size: memory.memory_size().size() as i64,
+            })
+            .collect();
         let mut register_reads = Vec::new();
         let mut register_writes = Vec::new();
         for register in info.used_registers() {
@@ -235,6 +276,7 @@ impl DecodeContext {
             memory_read,
             memory_write,
             memory_usage_complete: !instruction.is_save_restore_instruction(),
+            memory_accesses,
             implicit_stack_delta: i64::from(instruction.stack_pointer_increment()),
         })
     }
@@ -782,6 +824,30 @@ mod tests {
 
         let fxsave = decode(b"\x0f\xae\x00", 0, 0x1000, 64).unwrap();
         assert!(!fxsave.memory_usage_complete);
+    }
+
+    #[test]
+    fn memory_operands_preserve_address_components_and_access_kind() {
+        let load = decode(b"\x48\x8b\x44\x8b\x20", 0, 0x1000, 64).unwrap();
+        assert_eq!(load.memory_accesses.len(), 1);
+        let access = &load.memory_accesses[0];
+        assert_eq!(access.kind, "read");
+        assert_eq!(access.segment, "ds");
+        assert_eq!(access.base, "rbx");
+        assert_eq!(access.index, "rcx");
+        assert_eq!(access.scale, 4);
+        assert_eq!(access.displacement, 0x20);
+        assert_eq!(access.size, 8);
+
+        let store = decode(b"\x48\x89\x5c\x24\x10", 0, 0x1000, 64).unwrap();
+        let access = &store.memory_accesses[0];
+        assert_eq!(access.kind, "write");
+        assert_eq!(access.segment, "ss");
+        assert_eq!(access.base, "rsp");
+        assert!(access.index.is_empty());
+
+        let lea = decode(b"\x48\x8d\x44\x8b\x20", 0, 0x1000, 64).unwrap();
+        assert!(lea.memory_accesses.is_empty());
     }
 
     #[test]

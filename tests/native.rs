@@ -6499,6 +6499,7 @@ fn native_asm_memory_and_stack_effects_match_interpreters() {
         "memory-effects.gak",
         r#"import std.binary
 import std.asm
+from std.result import is_error
 let code = binary.snapshot(binary.from_hex("48 8b 43 08 48 89 43 08 48 01 03 50 c3 48 83 c4 08"))
 let load = asm.decode(code, 0, 64)
 let store = asm.decode(code, 4, 64)
@@ -6507,6 +6508,10 @@ let push = asm.decode(code, 11, 64)
 let ret = asm.decode(code, 12, 64)
 let explicit = asm.decode(code, 13, 64)
 let fxsave = asm.decode(binary.snapshot(binary.from_hex("0f ae 00")), 0, 64)
+let indexed = asm.decode(binary.snapshot(binary.from_hex("48 8b 44 8b 20")), 0, 64)
+let lea = asm.decode(binary.snapshot(binary.from_hex("48 8d 44 8b 20")), 0, 64)
+fn bad_index() -> Result<str> = asm.memory_access_kind(indexed, 1)
+fn negative_index() -> Result<str> = asm.memory_access_kind(indexed, -1)
 print asm.memory_read(load)
 print asm.memory_write(load)
 print asm.memory_read(store)
@@ -6519,9 +6524,23 @@ print asm.memory_read(ret)
 print asm.implicit_stack_delta(ret)
 print asm.implicit_stack_delta(explicit)
 print asm.memory_usage_complete(fxsave)
+print asm.memory_access_count(indexed)
+print asm.memory_access_index(load, 0) == ""
+print asm.memory_access_kind(update, 0)
+print asm.memory_access_kind(indexed, 0)
+print asm.memory_access_segment(indexed, 0)
+print asm.memory_access_base(indexed, 0)
+print asm.memory_access_index(indexed, 0)
+print asm.memory_access_scale(indexed, 0)
+print asm.memory_access_displacement_u64(indexed, 0)
+print asm.memory_access_displacement_i64(push, 0)
+print asm.memory_access_size(indexed, 0)
+print asm.memory_access_count(lea)
+print is_error(bad_index())
+print is_error(negative_index())
 "#,
     );
-    let expected = b"true\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\n-8\ntrue\n8\n0\nfalse\n";
+    let expected = b"true\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\n-8\ntrue\n8\n0\nfalse\n1\ntrue\nread_write\nread\nds\nrbx\nrcx\n4\n32\n-8\n8\n0\ntrue\ntrue\n";
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
     for engine in ["ast", "vm"] {
         let output = Command::new(galeikan)

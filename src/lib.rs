@@ -1215,6 +1215,70 @@ pub unsafe extern "C" fn galeikan_asm_instruction_analysis(
     }
 }
 
+/// # Safety
+/// A non-null `handle` must be a live instruction handle.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_memory_count(handle: *const c_void) -> usize {
+    unsafe { handle.cast::<asm::Decoded>().as_ref() }
+        .map_or(0, |value| value.memory_accesses.len())
+}
+
+/// # Safety
+/// `handle` must be live and `output` must be a writable `u64` slot.
+/// Kinds 1–4 return scale, unsigned displacement, size, and the same
+/// displacement bits interpreted as signed `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_memory_number(
+    handle: *const c_void,
+    index: usize,
+    kind: u32,
+    output: *mut u64,
+) -> i32 {
+    let Some(access) = (unsafe { handle.cast::<asm::Decoded>().as_ref() })
+        .and_then(|value| value.memory_accesses.get(index))
+    else {
+        return 0;
+    };
+    let value = match kind {
+        1 => access.scale as u64,
+        2 => access.displacement,
+        3 => access.size as u64,
+        4 => access.displacement,
+        _ => return 0,
+    };
+    if output.is_null() {
+        return 0;
+    }
+    unsafe { *output = value };
+    1
+}
+
+/// # Safety
+/// `handle` must be live; non-null `output` must be writable for `capacity`
+/// bytes. Kinds 1–4 return kind, segment, base, and index register.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_memory_text(
+    handle: *const c_void,
+    index: usize,
+    kind: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Some(access) = (unsafe { handle.cast::<asm::Decoded>().as_ref() })
+        .and_then(|value| value.memory_accesses.get(index))
+    else {
+        return 0;
+    };
+    let value = match kind {
+        1 => access.kind,
+        2 => &access.segment,
+        3 => &access.base,
+        4 => &access.index,
+        _ => return 0,
+    };
+    copy_text(value, output, capacity)
+}
+
 macro_rules! string_list_accessors {
     ($count:ident, $get:ident, $field:ident) => {
         /// # Safety
