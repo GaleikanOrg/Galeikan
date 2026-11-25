@@ -5127,6 +5127,19 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {field}\n    call gak_native_formats_load_field_u64\n    mov r10, rax\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    test rax, rax\n    jz {ready}\n    jmp gak_analyze_error_dynamic\n{ready}:\n    mov rax, r10", self.arg0(), report_slot * 8, self.arg1(), self.arg2()).unwrap();
                 return Ok(Scalar::UInt);
             }
+            ("load_data", [report, index]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.load_data expects Format".into());
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err("formats.load_data index must be i64".into());
+                }
+                self.uses_formats = true;
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_formats_load_data", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                return self.formats_range_result();
+            }
             ("symbol_count" | "static_symbol_count", [report]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));

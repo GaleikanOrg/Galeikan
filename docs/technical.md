@@ -142,6 +142,7 @@ print write("output.bin", modified)
 | `signal`, `field`, `image_base` | Read a selected hardening/declaration signal, named observed field, or PE image base. Signals are file metadata, not runtime proof. |
 | `count`, `section`, `section_at_offset`, `section_at_address` | Count sections and select one by index, file offset, or virtual address. |
 | `load_count`, `load_offset_u64`, `load_file_size_u64`, `load_address_u64`, `load_memory_size_u64`, `load_flags_u64` | Count ELF `PT_LOAD` segments and inspect each declared file range, virtual range, and permission flags. These accessors reject PE input and out-of-range indices. |
+| `load_data` | Return a checked file-backed `Source` view of an ELF `PT_LOAD` segment, retaining its virtual address and source lineage. Zero-sized or uncaptured file ranges return an error. |
 | `name`, `data`, `offset`, `size`, `virtual_size`, `address`, `address_u64`, `flags`, `flags_u64`, `writable`, `executable` | Inspect a selected section's name, bytes, location, extent, flags, and write/execute attributes. |
 | `overlay`, `entry_view` | Return bytes beyond mapped content or a bounded view around the declared entry point. |
 | `rva`, `pe_va`, `pe_va_at`, `va`, `va_u64`, `elf_va_at` | Map PE RVA/VA or ELF VA ranges into source views; the `_at` forms allow an explicit address context. |
@@ -166,7 +167,7 @@ print write("output.bin", modified)
 
 `dependency_fingerprint` uses a separate versioned SHA-256 domain for PE and ELF. It includes PE regular/delayed status or ELF `DT_NEEDED` names, sorts length-prefixed records, ASCII-case-normalizes PE names while preserving case-sensitive ELF names, and caps canonical records at 16 MiB. It is an inventory comparison key, not a file hash or a malware verdict.
 
-ELF load-segment fields are unsigned and preserve the header's declared values. In `load_flags_u64`, bit 1 means execute, bit 2 means write, and bit 4 means read. A memory size larger than the file size describes a zero-filled range, not extra file bytes. Segment metadata alone does not prove that a range is backed by the captured `Source`; use the checked `va` mapping before reading bytes. See the [runnable load-segment example](../examples/elf_load_segments.gak).
+ELF load-segment fields are unsigned and preserve the header's declared values. In `load_flags_u64`, bit 1 means execute, bit 2 means write, and bit 4 means read. A memory size larger than the file size describes a zero-filled range, not extra file bytes. Segment metadata alone does not prove that a range is backed by the captured `Source`; `load_data` validates that range before exposing bytes. Use `va` for a checked subrange at a specific virtual address. See the [runnable load-segment example](../examples/elf_load_segments.gak).
 
 The [static triage template](../examples/binary_triage.gak) combines these APIs into a bounded PE/ELF first pass. It reports the whole-file SHA-256, format and entry bytes, dependency fingerprint, format-specific protection signals, and up to 64 sections with their file ranges and entropy. Unavailable entry bytes or section data are labeled rather than terminating the report. Writable-executable sections are counted among those shown. It reads at most 64 MiB, does not execute the target, and does not assign a malware verdict. Run it with an explicit read grant and a binary path:
 

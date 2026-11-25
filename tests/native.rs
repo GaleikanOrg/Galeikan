@@ -34,15 +34,17 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
         elf[at + 32..at + 40].copy_from_slice(&file_size.to_le_bytes());
         elf[at + 40..at + 48].copy_from_slice(&memory_size.to_le_bytes());
     }
+    elf[0x100..0x104].copy_from_slice(b"GAK\0");
+    elf[0x180..0x184].copy_from_slice(b"DATA");
     let sample = s.0.join("load.elf");
     fs::write(&sample, elf).unwrap();
-    let script = s.write("load.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet report = formats.probe(binary.analyze(cli.arg(0), 4096))\nlet index = cli.int(1)\nprint formats.load_count(report)\nprint formats.load_offset_u64(report, index)\nprint formats.load_file_size_u64(report, index)\nprint formats.load_address_u64(report, index)\nprint formats.load_memory_size_u64(report, index)\nprint formats.load_flags_u64(report, index)\n");
+    let script = s.write("load.gak", "requires { file.read }\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet report = formats.probe(binary.analyze(cli.arg(0), 4096))\nlet index = cli.int(1)\nprint formats.load_count(report)\nprint formats.load_offset_u64(report, index)\nprint formats.load_file_size_u64(report, index)\nprint formats.load_address_u64(report, index)\nprint formats.load_memory_size_u64(report, index)\nprint formats.load_flags_u64(report, index)\nprint binary.size(formats.load_data(report, index))\nprint bytes.to_hex(binary.extract(formats.load_data(report, index), 0, 4))\n");
     let built = s.compile(&script);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
     for (index, expected) in [
-        ("0", b"2\n256\n16\n4198400\n32\n5\n".as_slice()),
-        ("1", b"2\n384\n8\n4202496\n16\n6\n".as_slice()),
+        ("0", b"2\n256\n16\n4198400\n32\n5\n16\n47414b00\n".as_slice()),
+        ("1", b"2\n384\n8\n4202496\n16\n6\n8\n44415441\n".as_slice()),
     ] {
         for engine in ["ast", "vm", "native"] {
             let output = if engine == "native" {
@@ -72,6 +74,7 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
     elf32[68..72].copy_from_slice(&4_u32.to_be_bytes());
     elf32[72..76].copy_from_slice(&8_u32.to_be_bytes());
     elf32[76..80].copy_from_slice(&5_u32.to_be_bytes());
+    elf32[0x100..0x104].copy_from_slice(b"GAK\0");
     let big_endian = s.0.join("big-endian.elf");
     fs::write(&big_endian, elf32).unwrap();
     for engine in ["ast", "vm", "native"] {
@@ -84,7 +87,7 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
                 .arg("--").arg(&big_endian).arg("0").output().unwrap()
         };
         assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, b"1\n256\n4\n134512640\n8\n5\n", "{engine}");
+        assert_eq!(output.stdout, b"1\n256\n4\n134512640\n8\n5\n4\n47414b00\n", "{engine}");
     }
     for engine in ["ast", "vm", "native"] {
         let output = if engine == "native" {
@@ -97,6 +100,21 @@ fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
         };
         assert!(!output.status.success(), "{engine}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("ELF load segment index out of range"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let truncated = s.0.join("truncated-load.elf");
+    let original = fs::read(&sample).unwrap();
+    fs::write(&truncated, &original[..0x108]).unwrap();
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&truncated).arg("0").output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&truncated).arg("0").output().unwrap()
+        };
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ELF load segment data outside captured Source"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
     }
 }
 

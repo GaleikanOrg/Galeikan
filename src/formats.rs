@@ -644,6 +644,31 @@ impl FormatReport {
         }
     }
 
+    pub fn load_data_range(
+        &self,
+        captured_len: usize,
+        index: usize,
+    ) -> Result<(usize, usize, u64), String> {
+        self.load_count()?;
+        let segment = self
+            .elf_load_segments
+            .get(index)
+            .ok_or("ELF load segment index out of range")?;
+        if segment.file_size == 0 {
+            return Err("ELF load segment has no file-backed bytes".into());
+        }
+        let size = usize::try_from(segment.file_size)
+            .map_err(|_| "ELF load segment data outside captured Source")?;
+        let end = segment
+            .file_offset
+            .checked_add(size)
+            .ok_or("ELF load segment data outside captured Source")?;
+        if end > captured_len {
+            return Err("ELF load segment data outside captured Source".into());
+        }
+        Ok((segment.file_offset, end, segment.virtual_address))
+    }
+
     pub fn overlay_range(&self, captured_size: usize) -> Result<(usize, usize), String> {
         let start = usize::try_from(self.declared_file_end)
             .map_err(|_| "declared binary extent outside address space")?;
@@ -5211,7 +5236,14 @@ mod tests {
         assert_eq!(report.load_field_u64(0, "load_address_u64").unwrap(), 0x401000);
         assert_eq!(report.load_field_u64(0, "load_memory_size_u64").unwrap(), 32);
         assert_eq!(report.load_field_u64(0, "load_flags_u64").unwrap(), 5);
+        assert_eq!(report.load_data_range(bytes.len(), 0).unwrap(), (0x100, 0x110, 0x401000));
+        assert!(report.load_data_range(0x108, 0).unwrap_err().contains("captured Source"));
         assert!(report.load_field_u64(1, "load_address_u64").unwrap_err().contains("index"));
+        assert!(report.load_data_range(bytes.len(), 1).unwrap_err().contains("index"));
+        let mut empty = bytes;
+        empty[96..104].fill(0);
+        assert!(probe(&empty).unwrap().load_data_range(empty.len(), 0)
+            .unwrap_err().contains("no file-backed bytes"));
     }
 
     #[test]

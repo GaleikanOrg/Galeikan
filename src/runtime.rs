@@ -7014,6 +7014,14 @@ impl Runtime {
                     .map_err(|_| "ELF load segment index out of range")?;
                 Ok(Value::UInt(report.load_field_u64(index, name)?))
             }
+            ("load_data", [Value::Format(source, report), index]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "ELF load segment index out of range")?;
+                let (start, end, address) = report.load_data_range(source.bytes().len(), index)?;
+                Ok(Value::Source(Arc::new(Source::va_view(
+                    source.clone(), start, end, address,
+                )?)))
+            }
             ("import_count", [Value::Format(source, report)]) => Ok(Value::Int(
                 i64::try_from(report.imports(source.bytes())?.len())
                     .map_err(|_| "import count outside i64 range")?,
@@ -9388,6 +9396,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "signal") => (&[Format, Str], Str),
         ("formats", "count" | "load_count") => (&[Format], Int),
         ("formats", "load_offset_u64" | "load_file_size_u64" | "load_address_u64" | "load_memory_size_u64" | "load_flags_u64") => (&[Format, Int], UInt),
+        ("formats", "load_data") => (&[Format, Int], Source),
         ("formats", "import_count" | "delay_import_count") => (&[Format], Int),
         ("formats", "import_fingerprint" | "dependency_fingerprint") => (&[Format], Str),
         ("formats", "export_count") => (&[Format], Int),

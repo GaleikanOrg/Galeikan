@@ -450,9 +450,9 @@ int64_t gak_native_formats_load_count(const void *value) {
     }
     return (int64_t)format->load_count;
 }
-uint64_t gak_native_formats_load_field_u64(const void *value, int64_t index, uint64_t field) {
+static int gak_elf_load_header(const GakFormat *format, int64_t index,
+                               const uint8_t **bytes_out, uint64_t *at_out) {
     gak_formats_error = NULL;
-    const GakFormat *format = value;
     if (!format || format->kind != 2) {
         gak_format_fail("ELF load segments require an ELF image");
         return 0;
@@ -463,23 +463,32 @@ uint64_t gak_native_formats_load_field_u64(const void *value, int64_t index, uin
     }
     const GakSourceHead *source = format->source;
     const uint8_t *bytes = source->backing + 8 + source->start;
-    unsigned width = format->bits == 32 ? 4 : 8;
     uint64_t ordinal = 0;
     for (uint64_t at_index = 0; at_index < format->program_count; at_index++) {
         uint64_t at = format->program_table + at_index * format->program_stride;
         if (gak_number(bytes, at, 4, format->big_endian) != 1) continue;
         if (ordinal++ != (uint64_t)index) continue;
-        switch (field) {
-            case 0: return gak_number(bytes, at + (width == 4 ? 4 : 8), width, format->big_endian);
-            case 1: return gak_number(bytes, at + (width == 4 ? 16 : 32), width, format->big_endian);
-            case 2: return gak_number(bytes, at + (width == 4 ? 8 : 16), width, format->big_endian);
-            case 3: return gak_number(bytes, at + (width == 4 ? 20 : 40), width, format->big_endian);
-            case 4: return gak_number(bytes, at + (width == 4 ? 24 : 4), 4, format->big_endian);
-            default: gak_format_fail("unknown ELF load segment field"); return 0;
-        }
+        *bytes_out = bytes;
+        *at_out = at;
+        return 1;
     }
     gak_format_fail("ELF load segment index out of range");
     return 0;
+}
+uint64_t gak_native_formats_load_field_u64(const void *value, int64_t index, uint64_t field) {
+    const GakFormat *format = value;
+    const uint8_t *bytes;
+    uint64_t at;
+    if (!gak_elf_load_header(format, index, &bytes, &at)) return 0;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    switch (field) {
+        case 0: return gak_number(bytes, at + (width == 4 ? 4 : 8), width, format->big_endian);
+        case 1: return gak_number(bytes, at + (width == 4 ? 16 : 32), width, format->big_endian);
+        case 2: return gak_number(bytes, at + (width == 4 ? 8 : 16), width, format->big_endian);
+        case 3: return gak_number(bytes, at + (width == 4 ? 20 : 40), width, format->big_endian);
+        case 4: return gak_number(bytes, at + (width == 4 ? 24 : 4), 4, format->big_endian);
+        default: gak_format_fail("unknown ELF load segment field"); return 0;
+    }
 }
 const void *gak_native_formats_kind(const void *value) {
     return ((const GakFormat *)value)->kind == 1 ? &text_pe : &text_elf;
@@ -934,6 +943,25 @@ static GakFormatRange *gak_format_range(const GakFormat *format,
     *range = (GakFormatRange){format->source, start, end, address_kind, address};
     format_memory += sizeof(*range);
     return range;
+}
+
+void *gak_native_formats_load_data(const void *value, int64_t index) {
+    const GakFormat *format = value;
+    const uint8_t *bytes;
+    uint64_t at;
+    if (!gak_elf_load_header(format, index, &bytes, &at)) return NULL;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    uint64_t offset = gak_number(bytes, at + (width == 4 ? 4 : 8), width, format->big_endian);
+    uint64_t size = gak_number(bytes, at + (width == 4 ? 16 : 32), width, format->big_endian);
+    uint64_t address = gak_number(bytes, at + (width == 4 ? 8 : 16), width, format->big_endian);
+    if (size == 0) {
+        gak_format_fail("ELF load segment has no file-backed bytes"); return NULL;
+    }
+    const GakSourceHead *source = format->source;
+    if (!gak_span(source->end - source->start, offset, size)) {
+        gak_format_fail("ELF load segment data outside captured Source"); return NULL;
+    }
+    return gak_format_range(format, offset, offset + size, 2, address);
 }
 
 static GakFormatRange *gak_pe_rva(const GakFormat *format, uint64_t rva,
