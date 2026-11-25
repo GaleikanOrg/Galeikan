@@ -1,0 +1,14 @@
+# Inspect known incoming control-flow edges in a bounded x86 code sample.
+import std.asm
+import std.binary
+import std.iter
+
+let code = binary.snapshot(binary.from_hex("90 75 01 c3 eb fa"))
+let graph = asm.reachable(code, 0, 0x9000u64, 64, 4)
+
+for index in iter.range(asm.block_count(graph)) {
+    print asm.block_start(graph, index)
+    for predecessor in asm.block_predecessors(graph, index) {
+        print predecessor
+    }
+}

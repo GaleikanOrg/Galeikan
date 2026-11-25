@@ -131,6 +131,8 @@ The main implementation is in Rust, with C runtime components and a small x86-64
 cargo build --release
 ```
 
+For Rust unit and integration tests, use `./scripts/test-windows.ps1` in PowerShell or `bash scripts/test-linux.sh` on Linux. Both build the current decoder library before running tests; a bare `cargo test` can otherwise link native test programs against an older local sidecar. The Linux script also runs the Python bridge tests. Pass Cargo test filters to the Windows script, for example `./scripts/test-windows.ps1 --test native native_asm_reachable_matches_vm_blocks_and_bounds`.
+
 | Path | Purpose |
 | :--- | :--- |
 | [`src/`](src/) | Frontend, execution engines, native backend, and standard modules |

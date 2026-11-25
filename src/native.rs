@@ -6891,17 +6891,17 @@ impl Codegen {
             writeln!(self.code, "    mov {}, rax\n    call gak_native_asm_instruction_successors\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
             return Ok(Scalar::ListUInt);
         }
-        if name == "block_successors" && args.len() == 2 {
+        if matches!(name, "block_successors" | "block_predecessors") && args.len() == 2 {
             if self.expr(&args[0], scope)? != Scalar::Disassembly {
-                return Err("asm.block_successors expects Disassembly".into());
+                return Err(format!("asm.{name} expects Disassembly"));
             }
             let lines_slot = self.reserve_slot()?;
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", lines_slot * 8).unwrap();
             if self.expr(&args[1], scope)? != Scalar::Int {
-                return Err("asm.block_successors index must be i64".into());
+                return Err(format!("asm.{name} index must be i64"));
             }
             let ready = self.label();
-            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_asm_block_successors\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), lines_slot * 8, self.arg1()).unwrap();
+            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_asm_{name}\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), lines_slot * 8, self.arg1()).unwrap();
             return Ok(Scalar::ListUInt);
         }
         if matches!(name, "block_path" | "block_dominators") && args.len() == 3 {

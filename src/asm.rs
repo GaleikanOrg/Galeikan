@@ -412,6 +412,17 @@ pub fn block_path(blocks: &[Block], from: usize, to: usize) -> Result<Vec<u64>, 
     Ok(Vec::new())
 }
 
+/// Return known incoming block starts in decoded block order. External and
+/// unresolved edges cannot contribute predecessors.
+pub fn block_predecessors(blocks: &[Block], target: usize) -> Result<Vec<u64>, String> {
+    let address = blocks.get(target).ok_or("block index out of range")?.start;
+    Ok(blocks
+        .iter()
+        .filter(|block| block.successors.contains(&address))
+        .map(|block| block.start)
+        .collect())
+}
+
 /// Return the known dominators of `target`, ordered from `entry` to `target`.
 /// Edges leaving the decoded graph are ignored; unreachable targets return [].
 pub fn block_dominators(blocks: &[Block], entry: usize, target: usize) -> Result<Vec<u64>, String> {
@@ -636,7 +647,7 @@ pub fn overlaps(instructions: &[&Decoded]) -> Result<Vec<bool>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_dominators, block_natural_loop, block_path, blocks, blocks_with_calls, call_targets, data_refs, data_xrefs, decode, function_reachable, overlaps, reachable, ret_gadget_starts, xrefs, Block};
+    use super::{block_dominators, block_natural_loop, block_path, block_predecessors, blocks, blocks_with_calls, call_targets, data_refs, data_xrefs, decode, function_reachable, overlaps, reachable, ret_gadget_starts, xrefs, Block};
 
     #[test]
     fn ret_gadget_candidates_require_exact_decode_and_bounded_input() {
@@ -883,6 +894,27 @@ mod tests {
         assert_eq!(block_path(&graph, 3, 3).unwrap(), [0x40]);
         assert_eq!(block_path(&graph, 5, 0).unwrap_err(), "block index out of range");
         assert_eq!(block_path(&graph, 0, 5).unwrap_err(), "block index out of range");
+    }
+
+    #[test]
+    fn block_predecessors_include_known_loops_and_deduplicate_sources() {
+        let block = |start, successors: &[u64]| Block {
+            start,
+            end: start + 1,
+            first_index: 0,
+            instruction_count: 1,
+            successors: successors.to_vec(),
+            unresolved: false,
+        };
+        let graph = [
+            block(0x10, &[0x20, 0x30, 0x999]),
+            block(0x20, &[0x40, 0x40]),
+            block(0x30, &[0x40]),
+            block(0x40, &[0x40]),
+        ];
+        assert!(block_predecessors(&graph, 0).unwrap().is_empty());
+        assert_eq!(block_predecessors(&graph, 3).unwrap(), [0x20, 0x30, 0x40]);
+        assert_eq!(block_predecessors(&graph, 4).unwrap_err(), "block index out of range");
     }
 
     #[test]

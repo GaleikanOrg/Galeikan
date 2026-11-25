@@ -6911,6 +6911,16 @@ impl Runtime {
             ("block_count", [Value::Disassembly(disassembly)]) => {
                 Ok(Value::Int(disassembly.blocks.len() as i64))
             }
+            ("block_predecessors", [Value::Disassembly(disassembly), index]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "block index out of range")?;
+                make_list(
+                    asm::block_predecessors(&disassembly.blocks, index)?
+                        .into_iter()
+                        .map(Value::UInt)
+                        .collect(),
+                )
+            }
             ("block_path" | "block_dominators", [Value::Disassembly(disassembly), from, to]) => {
                 let from = usize::try_from(from.as_int()?)
                     .map_err(|_| "block index out of range")?;
@@ -9309,6 +9319,10 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         if name == "block_count" {
             check_arguments(&qualified, args, &[Disassembly])?;
             return Ok(Int);
+        }
+        if name == "block_predecessors" {
+            check_arguments(&qualified, args, &[Disassembly, Int])?;
+            return Ok(Type::List(Some(ResultKind::UInt)));
         }
         if matches!(name, "block_path" | "block_dominators") {
             check_arguments(&qualified, args, &[Disassembly, Int, Int])?;
