@@ -91,7 +91,7 @@ int32_t galeikan_asm_instruction_register_usage_complete(const void *handle);
 int64_t galeikan_asm_instruction_analysis(const void *handle, uint32_t kind);
 size_t galeikan_asm_instruction_memory_count(const void *handle);
 size_t galeikan_asm_instruction_operand_count(const void *handle);
-/* Operand text kind: 1=class, 2=explicit register. */
+/* Operand text kind: 1=class, 2=explicit register, 3=access. */
 size_t galeikan_asm_instruction_operand_text(const void *handle, size_t index,
                                              uint32_t kind, uint8_t *output,
                                              size_t capacity);

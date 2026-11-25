@@ -7088,6 +7088,7 @@ impl Codegen {
         }
         let operand_field = match name {
             "operand_kind" => Some((1, Scalar::Str)),
+            "operand_access" => Some((3, Scalar::Str)),
             "operand_register" => Some((2, Scalar::Str)),
             "operand_immediate_u64" => Some((0, Scalar::UInt)),
             "operand_immediate_i64" => Some((0, Scalar::Int)),

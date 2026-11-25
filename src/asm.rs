@@ -80,6 +80,7 @@ pub struct Decoded {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct DecodedOperand {
     pub kind: &'static str,
+    pub access: &'static str,
     pub register: String,
     pub immediate: Option<u64>,
 }
@@ -270,6 +271,16 @@ impl DecodeContext {
                 };
                 DecodedOperand {
                     kind: label,
+                    access: match info.op_access(index) {
+                        OpAccess::None => "none",
+                        OpAccess::Read => "read",
+                        OpAccess::CondRead => "cond_read",
+                        OpAccess::Write => "write",
+                        OpAccess::CondWrite => "cond_write",
+                        OpAccess::ReadWrite => "read_write",
+                        OpAccess::ReadCondWrite => "read_cond_write",
+                        OpAccess::NoMemAccess => "no_mem_access",
+                    },
                     register: if kind == OpKind::Register {
                         register_name(instruction.op_register(index))
                     } else {
@@ -895,18 +906,24 @@ mod tests {
         let mov = decode(b"\x48\xb8\xff\xff\xff\xff\xff\xff\xff\xff", 0, 0x1000, 64).unwrap();
         assert_eq!(mov.operands.len(), 2);
         assert_eq!(mov.operands[0].kind, "register");
+        assert_eq!(mov.operands[0].access, "write");
         assert_eq!(mov.operands[0].register, "rax");
         assert_eq!(mov.operands[0].immediate, None);
         assert_eq!(mov.operands[1].kind, "immediate");
+        assert_eq!(mov.operands[1].access, "read");
         assert_eq!(mov.operands[1].immediate, Some(u64::MAX));
 
         let load = decode(b"\x48\x8b\x43\x08", 0, 0x1000, 64).unwrap();
         assert_eq!(load.operands[0].register, "rax");
         assert_eq!(load.operands[1].kind, "memory");
+        assert_eq!(load.operands[1].access, "read");
         assert_eq!(load.operands[1].immediate, None);
 
         let add = decode(b"\x48\x83\xc0\xff", 0, 0x1000, 64).unwrap();
+        assert_eq!(add.operands[0].access, "read_write");
         assert_eq!(add.operands[1].immediate, Some(u64::MAX));
+        let lea = decode(b"\x48\x8d\x43\x08", 0, 0x1000, 64).unwrap();
+        assert_eq!(lea.operands[1].access, "no_mem_access");
         let call = decode(b"\xe8\x01\0\0\0", 0, 0x1000, 64).unwrap();
         assert_eq!(call.operands[0].kind, "near_branch");
         assert_eq!(call.operands[0].immediate, None);

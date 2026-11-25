@@ -6820,7 +6820,7 @@ impl Runtime {
                 Ok(Value::Int(i.decoded.operands.len() as i64))
             }
             (
-                "operand_kind" | "operand_register" | "operand_immediate_u64"
+                "operand_kind" | "operand_access" | "operand_register" | "operand_immediate_u64"
                 | "operand_immediate_i64",
                 [Value::Instruction(i), index],
             ) => {
@@ -6829,6 +6829,7 @@ impl Runtime {
                 let operand = i.decoded.operands.get(index).ok_or("operand index out of range")?;
                 match name {
                     "operand_kind" => Ok(Value::Str(operand.kind.into())),
+                    "operand_access" => Ok(Value::Str(operand.access.into())),
                     "operand_register" if operand.kind == "register" => {
                         Ok(Value::Str(operand.register.clone()))
                     }
@@ -9446,7 +9447,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
             check_arguments(&qualified, args, &[Instruction])?;
             return Ok(Int);
         }
-        if matches!(name, "operand_kind" | "operand_register" | "operand_immediate_u64" | "operand_immediate_i64") {
+        if matches!(name, "operand_kind" | "operand_access" | "operand_register" | "operand_immediate_u64" | "operand_immediate_i64") {
             check_arguments(&qualified, args, &[Instruction, Int])?;
             return Ok(match name {
                 "operand_immediate_u64" => UInt,

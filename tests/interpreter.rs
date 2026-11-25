@@ -6823,6 +6823,7 @@ fn x86_instructions_keep_source_context_in_ast_vm_bundles_and_python_calls() {
     assert_eq!(value["value"]["implicit_stack_delta"], -8);
     assert_eq!(value["value"]["memory_accesses"][0]["kind"], "write");
     assert_eq!(value["value"]["operands"][0]["kind"], "near_branch");
+    assert_eq!(value["value"]["operands"][0]["access"], "read");
     assert_eq!(value["value"]["operands"][0]["immediate"], serde_json::Value::Null);
     assert!(value["value"]["origin"]
         .as_str()

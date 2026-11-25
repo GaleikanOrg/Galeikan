@@ -6573,6 +6573,7 @@ from std.result import is_error
 let mov = asm.decode(binary.snapshot(binary.from_hex("48 b8 ff ff ff ff ff ff ff ff")), 0, 64)
 let add = asm.decode(binary.snapshot(binary.from_hex("48 83 c0 ff")), 0, 64)
 let load = asm.decode(binary.snapshot(binary.from_hex("48 8b 43 08")), 0, 64)
+let lea = asm.decode(binary.snapshot(binary.from_hex("48 8d 43 08")), 0, 64)
 let call = asm.decode(binary.snapshot(binary.from_hex("e8 01 00 00 00")), 0, 64)
 let nop = asm.decode(binary.snapshot(binary.from_hex("90")), 0, 64)
 fn bad_index() -> Result<str> = asm.operand_kind(load, 2)
@@ -6588,13 +6589,18 @@ print asm.operand_immediate_i64(add, 1)
 print asm.operand_kind(load, 1)
 print asm.operand_kind(call, 0)
 print asm.operand_count(nop)
+print asm.operand_access(mov, 0)
+print asm.operand_access(mov, 1)
+print asm.operand_access(add, 0)
+print asm.operand_access(load, 1)
+print asm.operand_access(lea, 1)
 print is_error(bad_index())
 print is_error(negative_index())
 print is_error(wrong_register())
 print is_error(wrong_immediate())
 "#,
     );
-    let expected = b"2\nregister\nrax\nimmediate\n18446744073709551615\n-1\nmemory\nnear_branch\n0\ntrue\ntrue\ntrue\ntrue\n";
+    let expected = b"2\nregister\nrax\nimmediate\n18446744073709551615\n-1\nmemory\nnear_branch\n0\nwrite\nread\nread_write\nread\nno_mem_access\ntrue\ntrue\ntrue\ntrue\n";
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
     for engine in ["ast", "vm"] {
         let output = Command::new(galeikan)

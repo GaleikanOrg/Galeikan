@@ -1233,7 +1233,8 @@ pub unsafe extern "C" fn galeikan_asm_instruction_operand_count(handle: *const c
 
 /// # Safety
 /// `handle` must be live; non-null `output` must be writable for `capacity`
-/// bytes. Kind 1 returns operand class; kind 2 returns explicit register.
+/// bytes. Kind 1 returns operand class; kind 2 returns explicit register;
+/// kind 3 returns operand access.
 #[no_mangle]
 pub unsafe extern "C" fn galeikan_asm_instruction_operand_text(
     handle: *const c_void,
@@ -1250,6 +1251,7 @@ pub unsafe extern "C" fn galeikan_asm_instruction_operand_text(
     let text = match kind {
         1 => operand.kind,
         2 if operand.kind == "register" => &operand.register,
+        3 => operand.access,
         _ => return 0,
     };
     copy_text(text, output, capacity)
