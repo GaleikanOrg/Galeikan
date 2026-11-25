@@ -317,6 +317,7 @@ pub struct FormatReport {
     pub entry_field: NumericField,
     pub sections_field: NumericField,
     pub section_info: Vec<SectionInfo>,
+    pe_header_fields: Vec<(&'static str, NumericField)>,
     pe_dll_characteristics_field: Option<NumericField>,
     elf_stack_flags_field: Option<NumericField>,
     elf_bind_now: ElfBindNow,
@@ -708,7 +709,7 @@ impl FormatReport {
                 },
             }),
             "gnu_stack_flags" => self.elf_stack_flags_field,
-            _ => None,
+            _ => self.pe_header_fields.iter().find_map(|(key, field)| (*key == name).then_some(*field)),
         }
     }
 
@@ -724,7 +725,17 @@ impl FormatReport {
                 "not_applicable"
             }
         };
+        let pe_coff_flag = |mask| {
+            if pe {
+                flag_status(self.field("file_characteristics").map(|field| field.value), mask)
+            } else {
+                "not_applicable"
+            }
+        };
         Ok(match name {
+            "pe.dll" => pe_coff_flag(0x2000),
+            "pe.large_address_aware" => pe_coff_flag(0x0020),
+            "pe.relocations_stripped" => pe_coff_flag(0x0001),
             "pe.high_entropy_va" if self.name == "PE32" => "not_applicable",
             "pe.high_entropy_va" => pe_flag(0x0020),
             "pe.dynamic_base" => pe_flag(0x0040),
@@ -833,6 +844,9 @@ impl FormatReport {
 
     pub fn signal_field(&self, name: &str) -> Option<NumericField> {
         match name {
+            "pe.dll" | "pe.large_address_aware" | "pe.relocations_stripped" => {
+                self.field("file_characteristics")
+            }
             "pe.high_entropy_va" | "pe.dynamic_base" | "pe.nx_compat" | "pe.guard_cf" => {
                 self.field("dll_characteristics")
             }
@@ -3799,6 +3813,37 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         0x20b => "PE32+",
         _ => return Err("unknown PE optional header magic".into()),
     };
+    let mut pe_header_fields = Vec::with_capacity(10);
+    for (name, relative, width) in [
+        ("time_date_stamp", 4, 4),
+        ("pointer_to_symbol_table", 8, 4),
+        ("number_of_symbols", 12, 4),
+        ("file_characteristics", 18, 2),
+    ] {
+        pe_header_fields.push((name, NumericField {
+            offset: coff + relative,
+            width,
+            value: number(bytes, coff + relative, width, false)?,
+            decoder: if width == 2 { "u16le" } else { "u32le" },
+        }));
+    }
+    for (name, relative, width) in [
+        ("section_alignment", 32, 4),
+        ("file_alignment", 36, 4),
+        ("size_of_image", 56, 4),
+        ("size_of_headers", 60, 4),
+        ("checksum", 64, 4),
+        ("subsystem", 68, 2),
+    ] {
+        if optional_size >= relative + width {
+            pe_header_fields.push((name, NumericField {
+                offset: optional + relative,
+                width,
+                value: number(bytes, optional + relative, width, false)?,
+                decoder: if width == 2 { "u16le" } else { "u32le" },
+            }));
+        }
+    }
     let pe_dll_characteristics_field = if optional_size >= 72 {
         Some(NumericField {
             offset: optional + 70,
@@ -4035,6 +4080,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
             decoder: "u16le",
         },
         section_info,
+        pe_header_fields,
         pe_dll_characteristics_field,
         elf_stack_flags_field: None,
         elf_bind_now: ElfBindNow::Unknown,
@@ -4473,6 +4519,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         },
         sections_field,
         section_info,
+        pe_header_fields: Vec::new(),
         pe_dll_characteristics_field: None,
         elf_stack_flags_field,
         elf_bind_now: parse_elf_bind_now(bytes, elf_dynamic, entry_width, big),
@@ -5567,6 +5614,48 @@ mod tests {
             probe(&pe32).unwrap().signal("pe.high_entropy_va").unwrap(),
             "not_applicable"
         );
+    }
+
+    #[test]
+    fn pe_header_fields_and_coff_signals_preserve_source_offsets() {
+        let mut bytes = pe_with_exports(false);
+        bytes[0x88..0x8c].copy_from_slice(&0x5f37_59df_u32.to_le_bytes());
+        bytes[0x96..0x98].copy_from_slice(&0x2021_u16.to_le_bytes());
+        bytes[0x98 + 32..0x98 + 36].copy_from_slice(&0x1000_u32.to_le_bytes());
+        bytes[0x98 + 36..0x98 + 40].copy_from_slice(&0x200_u32.to_le_bytes());
+        bytes[0x98 + 56..0x98 + 60].copy_from_slice(&0x3000_u32.to_le_bytes());
+        bytes[0x98 + 64..0x98 + 68].copy_from_slice(&0x1122_3344_u32.to_le_bytes());
+        bytes[0x98 + 68..0x98 + 70].copy_from_slice(&3_u16.to_le_bytes());
+        let report = probe(&bytes).unwrap();
+        for (name, offset, width, value) in [
+            ("time_date_stamp", 0x88, 4, 0x5f37_59df),
+            ("pointer_to_symbol_table", 0x8c, 4, 0),
+            ("number_of_symbols", 0x90, 4, 0),
+            ("file_characteristics", 0x96, 2, 0x2021),
+            ("section_alignment", 0x98 + 32, 4, 0x1000),
+            ("file_alignment", 0x98 + 36, 4, 0x200),
+            ("size_of_image", 0x98 + 56, 4, 0x3000),
+            ("size_of_headers", 0x98 + 60, 4, 0x200),
+            ("checksum", 0x98 + 64, 4, 0x1122_3344),
+            ("subsystem", 0x98 + 68, 2, 3),
+        ] {
+            let field = report.field(name).unwrap();
+            assert_eq!((field.offset, field.width, field.value), (offset, width, value), "{name}");
+        }
+        for name in ["pe.dll", "pe.large_address_aware", "pe.relocations_stripped"] {
+            assert_eq!(report.signal(name).unwrap(), "present");
+            assert_eq!(report.signal_field(name).unwrap().offset, 0x96);
+        }
+        bytes[0x96..0x98].fill(0);
+        let clear = probe(&bytes).unwrap();
+        assert_eq!(clear.signal("pe.dll").unwrap(), "absent");
+        assert_eq!(clear.signal("pe.relocations_stripped").unwrap(), "absent");
+        assert!(clear.field("nonexistent").is_none());
+        bytes[0x94..0x96].copy_from_slice(&20_u16.to_le_bytes());
+        assert!(probe(&bytes).unwrap().field("subsystem").is_none());
+        let elf = probe(&elf64_with_load()).unwrap();
+        assert!(elf.field("time_date_stamp").is_none());
+        assert_eq!(elf.signal("pe.dll").unwrap(), "not_applicable");
     }
 
     #[test]

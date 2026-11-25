@@ -9666,6 +9666,61 @@ fn native_format_profile_matches_vm_for_executable_and_rejects_bad_header() {
 }
 
 #[test]
+fn pe_forensic_header_fields_match_all_execution_modes() {
+    let s = Sandbox::new();
+    let mut pe = vec![0_u8; 0x200];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    pe[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
+    pe[0x88..0x8c].copy_from_slice(&0x5f37_59df_u32.to_le_bytes());
+    pe[0x94..0x96].copy_from_slice(&0xf0_u16.to_le_bytes());
+    pe[0x96..0x98].copy_from_slice(&0x2021_u16.to_le_bytes());
+    pe[0x98..0x9a].copy_from_slice(&0x20b_u16.to_le_bytes());
+    pe[0x98 + 32..0x98 + 36].copy_from_slice(&0x1000_u32.to_le_bytes());
+    pe[0x98 + 36..0x98 + 40].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[0x98 + 56..0x98 + 60].copy_from_slice(&0x3000_u32.to_le_bytes());
+    pe[0x98 + 60..0x98 + 64].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[0x98 + 64..0x98 + 68].copy_from_slice(&0x1122_3344_u32.to_le_bytes());
+    pe[0x98 + 68..0x98 + 70].copy_from_slice(&3_u16.to_le_bytes());
+    let sample = s.0.join("header.exe");
+    fs::write(&sample, pe).unwrap();
+    let script = s.write(
+        "header.gak",
+        "requires { file.read }\nfrom std.binary import analyze, value, offset, width\nfrom std.formats import probe, field, signal\nfrom std.audit import signal as audit_signal, passed\nfrom std.cli import arg\nfrom std.result import is_error\nlet report = probe(analyze(arg(0), 4096))\nfn missing() -> Result<Observation> = field(report, \"missing\")\nprint value(field(report, \"time_date_stamp\"))\nprint value(field(report, \"file_characteristics\"))\nprint value(field(report, \"section_alignment\"))\nprint value(field(report, \"file_alignment\"))\nprint value(field(report, \"size_of_image\"))\nprint value(field(report, \"size_of_headers\"))\nprint value(field(report, \"checksum\"))\nprint value(field(report, \"subsystem\"))\nprint offset(field(report, \"subsystem\"))\nprint width(field(report, \"subsystem\"))\nprint signal(report, \"pe.dll\")\nprint signal(report, \"pe.large_address_aware\")\nprint signal(report, \"pe.relocations_stripped\")\nprint passed(audit_signal(report, \"pe.dll\", \"present\", \"header.dll\"))\nprint is_error(missing())\n",
+    );
+    let expected = b"1597463007\n8225\n4096\n512\n12288\n512\n287454020\n3\n220\n2\npresent\npresent\npresent\ntrue\ntrue\n";
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-read"])
+            .arg(&s.0)
+            .arg("--")
+            .arg(&sample)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    if gcc_available() {
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .arg("--allow-read")
+            .arg(&s.0)
+            .arg("--")
+            .arg(&sample)
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(native.stdout, expected);
+    }
+}
+
+#[test]
 fn native_bytes_hex_and_index_match_vm() {
     if !gcc_available() {
         return;

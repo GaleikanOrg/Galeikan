@@ -1,0 +1,19 @@
+requires { file.read }
+
+from std.binary import analyze, offset, value
+from std.formats import probe, kind, field, signal
+from std.cli import arg
+
+let report = probe(analyze(arg(0), 67108864))
+if kind(report) == "pe" {
+    let timestamp = field(report, "time_date_stamp")
+    let characteristics = field(report, "file_characteristics")
+    print value(timestamp)
+    print offset(timestamp)
+    print value(characteristics)
+    print value(field(report, "subsystem"))
+    print value(field(report, "size_of_image"))
+    print signal(report, "pe.dll")
+    print signal(report, "pe.large_address_aware")
+    print signal(report, "pe.relocations_stripped")
+}

@@ -540,6 +540,40 @@ static int gak_format_name(const void *boxed, const char *literal) {
     return length == expected && memcmp((const uint8_t *)boxed + 8, literal, expected) == 0;
 }
 
+/* Keep optional-header field bounds aligned with the Rust PE parser. */
+static int gak_pe_header_field(const GakFormat *format, const void *name,
+                               uint64_t *offset, uint64_t *width) {
+    if (format->kind != 1) return 0;
+    static const struct {
+        const char *name;
+        uint64_t relative;
+        uint64_t width;
+        int optional;
+    } fields[] = {
+        {"time_date_stamp", 4, 4, 0},
+        {"pointer_to_symbol_table", 8, 4, 0},
+        {"number_of_symbols", 12, 4, 0},
+        {"file_characteristics", 18, 2, 0},
+        {"section_alignment", 32, 4, 1},
+        {"file_alignment", 36, 4, 1},
+        {"size_of_image", 56, 4, 1},
+        {"size_of_headers", 60, 4, 1},
+        {"checksum", 64, 4, 1},
+        {"subsystem", 68, 2, 1},
+    };
+    uint64_t optional = format->entry_at - 16;
+    uint64_t optional_size = format->section_table - optional;
+    for (size_t index = 0; index < sizeof fields / sizeof fields[0]; index++) {
+        if (!gak_format_name(name, fields[index].name)) continue;
+        if (fields[index].optional &&
+            optional_size < fields[index].relative + fields[index].width) return 0;
+        *offset = (fields[index].optional ? optional : format->machine_at) + fields[index].relative;
+        *width = fields[index].width;
+        return 1;
+    }
+    return 0;
+}
+
 void *gak_native_formats_field(const void *value, const void *name) {
     const GakFormat *format = value;
     gak_formats_error = NULL;
@@ -562,6 +596,10 @@ void *gak_native_formats_field(const void *value, const void *name) {
         offset = 16; width = 2; number = format->file_type;
     } else if (gak_format_name(name, "gnu_stack_flags") && format->stack_available) {
         offset = format->stack_flags_at; width = 4; number = format->stack_flags;
+    } else if (gak_pe_header_field(format, name, &offset, &width)) {
+        const GakSourceHead *source = format->source;
+        const uint8_t *bytes = source->backing + 8 + source->start;
+        number = gak_number(bytes, offset, (unsigned)width, 0);
     } else {
         gak_format_fail("unknown format field"); return NULL;
     }
@@ -5266,6 +5304,17 @@ const void *gak_native_formats_signal(const void *value, const void *name) {
     const GakFormat *format = value;
     gak_formats_error = NULL;
     if (!format || !name) { gak_format_fail("invalid format signal"); return NULL; }
+    if (gak_format_name(name, "pe.dll") ||
+        gak_format_name(name, "pe.large_address_aware") ||
+        gak_format_name(name, "pe.relocations_stripped")) {
+        if (format->kind != 1) return &text_not_applicable;
+        const GakSourceHead *source = format->source;
+        const uint8_t *bytes = source->backing + 8 + source->start;
+        uint64_t flags = gak_number(bytes, format->machine_at + 18, 2, 0);
+        uint64_t mask = gak_format_name(name, "pe.dll") ? 0x2000u :
+                        gak_format_name(name, "pe.large_address_aware") ? 0x0020u : 0x0001u;
+        return gak_format_status((flags & mask) != 0);
+    }
     if (gak_format_name(name, "pe.high_entropy_va") ||
         gak_format_name(name, "pe.dynamic_base") ||
         gak_format_name(name, "pe.nx_compat") ||
@@ -5331,7 +5380,14 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
     gak_formats_error = NULL;
     if (!format || !name) { gak_format_fail("invalid format signal"); return NULL; }
     uint64_t offset = 0, width = 0, number = 0;
-    if (gak_format_name(name, "pe.high_entropy_va") ||
+    if (gak_format_name(name, "pe.dll") ||
+        gak_format_name(name, "pe.large_address_aware") ||
+        gak_format_name(name, "pe.relocations_stripped")) {
+        if (format->kind != 1) return NULL;
+        offset = format->machine_at + 18; width = 2;
+        const GakSourceHead *source = format->source;
+        number = gak_number(source->backing + 8 + source->start, offset, 2, 0);
+    } else if (gak_format_name(name, "pe.high_entropy_va") ||
         gak_format_name(name, "pe.dynamic_base") ||
         gak_format_name(name, "pe.nx_compat") ||
         gak_format_name(name, "pe.guard_cf")) {
