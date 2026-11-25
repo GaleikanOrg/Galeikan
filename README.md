@@ -119,7 +119,7 @@ The example prints `44`. The bridge exchanges bounded typed values (`i64`, `u64`
 
 ## Explicit effects and research boundaries
 
-An effectful operation needs both a declaration in the source and a matching launch grant. For example, a file-reading program declares `requires { file.read }` and runs with `--allow-read <directory>`. To save a patched binary as a new file, use `std.file.write` with `requires { file.write }` and `--allow-write <directory>`; existing files are not replaced. Network and process access have separate grants. `galeikan check` checks source without executing its effects.
+An effectful operation needs both a declaration in the source and a matching launch grant. For example, a file-reading program declares `requires { file.read }` and runs with `--allow-read <directory>`. To save a patched binary as a new file, use `std.file.write` with `requires { file.write }` and `--allow-write <directory>`; `std.file.write_text` saves UTF-8 text under the same grant. Existing files are not replaced. Network and process access have separate grants. `galeikan check` checks source without executing its effects.
 
 These checks make access visible and bounded, **not isolated**. Python modules run with their normal OS permissions; Galeikan does not yet provide a complete sandbox for untrusted source. Format metadata and hardening signals are observations, not malware verdicts or proof of runtime protection. The [technical reference](docs/technical.md) describes the current implementation and limits.
 

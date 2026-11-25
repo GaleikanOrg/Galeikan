@@ -4385,7 +4385,7 @@ impl Runtime {
                     standard_call("binary", function, args)
                 }
                 Some(Import::File) => {
-                    if function == "write" {
+                    if matches!(function, "write" | "write_text") {
                         self.check_effect(module, "file.write")?;
                     }
                     standard_call("file", function, args)
@@ -5258,6 +5258,16 @@ impl Runtime {
                 file_access::write_new_authorized(&path, &self.write_roots, data)?;
                 Ok(Value::Int(data.len() as i64))
             }
+            ("write_text", [path, Value::Str(data)]) => {
+                self.check_effect(module, "file.write")?;
+                if data.len() > MAX_SNAPSHOT {
+                    return Err(format!("file.write_text exceeds {MAX_SNAPSHOT} bytes"));
+                }
+                let path = module.path.parent().unwrap().join(path.as_str()?);
+                file_access::write_new_authorized(&path, &self.write_roots, data.as_bytes())?;
+                Ok(Value::Int(data.len() as i64))
+            }
+            ("write_text", [_, _]) => Err("file.write_text data must be str".into()),
             _ => Err(format!("unknown standard function file.{name}")),
         }
     }
@@ -9027,6 +9037,14 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         }
         return Ok(Int);
     }
+    if module == "file" && name == "write_text" {
+        let [path, data] = args else {
+            return Err("file.write_text expects a path and str".into());
+        };
+        require_type(Str, *path)?;
+        require_type(Str, *data)?;
+        return Ok(Int);
+    }
     if module == "formats" && matches!(name, "clr_table_present" | "clr_table_rows") {
         let [format, index] = args else {
             return Err(format!("{qualified} expects Format and i64 index or str name"));
@@ -9362,6 +9380,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("text", "slice") => (&[Str, Int, Int], Str),
         ("binary", "analyze") => (&[Str, Int], Source),
         ("file", "write") => (&[Str, Type::Any], Int),
+        ("file", "write_text") => (&[Str, Str], Int),
         ("binary", "from_hex") => (&[Str], Bytes),
         ("binary", "snapshot") => (&[Bytes], Source),
         ("binary", "deep") => (&[Source, Int, Str], Observation),

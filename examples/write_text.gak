@@ -1,0 +1,7 @@
+# Save a UTF-8 research note as a new file.
+# Run with: galeikan run examples/write_text.gak --allow-write <directory> -- <output-file>
+requires { file.write }
+from std.cli import arg
+from std.file import write_text
+
+print write_text(arg(0), "Galeikan research note\nStatus: reviewed\n")

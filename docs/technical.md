@@ -1,6 +1,6 @@
 # Galeikan technical reference
 
-This is the function and command reference for **Galeikan 0.1.0 Preview 4**. It describes the packaged implementation and remains a development API rather than a stable contract. The [Preview 3 technical review](technical-review-preview3.md) is retained as an archive of the earlier release.
+This reference describes the **current Galeikan development tree after 0.1.0 Preview 4**. New functions here are not necessarily present in the downloadable Preview 4 packages. The [packaged Preview 4 reference](../packaging/docs/technical.md) records that release; the [Preview 3 technical review](technical-review-preview3.md) is retained as an earlier archive. This remains a development API rather than a stable contract.
 
 Use this page to find current functions by module, learn what each group returns, and identify permission requirements. Each function group below gives its present purpose; a name in this reference does not imply that every execution engine supports every argument form. Test the exact source on the intended engine and platform.
 
@@ -8,7 +8,7 @@ Use this page to find current functions by module, learn what each group returns
 
 ## Availability and conventions
 
-Preview 4 includes `binary.histogram`, `process.heap_candidates`, `process.pointer_refs_u64`, `process.read_pointer_u64`, and the other functions listed here. In the current development tree, `check <source> --native` also runs native code generation without creating an executable. It does not check toolchain availability, linking, or runtime behavior. The AST interpreter and VM cover more language constructs than the native compiler, so compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
+Preview 4 introduced `binary.histogram`, `process.heap_candidates`, `process.pointer_refs_u64`, and `process.read_pointer_u64`. The current development tree additionally has the ELF load-segment accessors, `file.write_text`, and `check <source> --native`. The latter runs native code generation without creating an executable; it does not check toolchain availability, linking, or runtime behavior. The AST interpreter and VM cover more language constructs than the native compiler, so compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
 
 Functions are written below without the `std.` prefix for readability: `binary.deep` means `std.binary.deep` after importing `std.binary`. A vertical bar in a table groups related calls; it does not indicate that they all take the same arguments or return the same type.
 
@@ -118,8 +118,11 @@ Use [`examples/bit_distance.gak`](../examples/bit_distance.gak) to compare an im
 | Function | Current purpose |
 | --- | --- |
 | `write(path: str, data: Source\|bytes) -> i64` | Create a new binary file and return the number of bytes written. The path resolves relative to the importing module; absolute paths are also accepted when granted. The parent directory must exist. Output is limited to 512 MiB. Existing files are never overwritten. |
+| `write_text(path: str, text: str) -> i64` | Create a new UTF-8 text file and return its byte count. It writes the exact text bytes without adding a BOM or newline. It uses the same path, grant, size, and no-overwrite rules as `write`. |
 
 Declare `requires { file.write }` and run with `--allow-write <directory>`. Reading input still needs `file.read` and `--allow-read`. `binary.patch`, `binary.splice`, and bit mutations return a new `Source`; pass that value to `file.write` to save a modified binary. A failed write may leave a partial new file if the operating system reports an I/O error after creation. This API is a bounded export, not an atomic replacement operation.
+
+Use [`examples/write_text.gak`](../examples/write_text.gak) for a runnable UTF-8 text export. `write_text` uses the same `file.write` effect and `--allow-write` grant; a string containing `\n` writes an actual newline.
 
 ```galeikan
 requires { file.read, file.write }
@@ -282,7 +285,7 @@ Run the [runnable example](../examples/process-reference.gak) with `galeikan run
 | Source effect | CLI grant | Scope and limit |
 | --- | --- | --- |
 | `file.read` | `--allow-read <directory>` | Authorizes built-in file reads rooted at the granted directory. |
-| `file.write` | `--allow-write <directory>` | Authorizes creation of new binary files under the granted directory. No overwrite; 512 MiB per write. |
+| `file.write` | `--allow-write <directory>` | Authorizes creation of new binary or UTF-8 text files under the granted directory. No overwrite; 512 MiB per write. |
 | `net.connect` | `--allow-connect <host:port>` | Authorizes the matching network destination for bounded TCP/UDP/HTTP operations. |
 | `process.inspect` | `--allow-process <pid\|self>` | Authorizes supported inspection of the specified process; OS permissions still apply. |
 | `python.exec` | `--allow-python <executable>` | Starts a compatible external Python worker with that user's normal OS authority. |

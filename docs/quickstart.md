@@ -47,7 +47,7 @@ galeikan check patch.gaks
 galeikan run patch.gaks --allow-write output
 ```
 
-`file.write` creates a new file and rejects an existing destination. Derived `Source` values retain lineage to their input. For PE or ELF files, use `binary.analyze(path, max_bytes)` with a declared `file.read` effect and `--allow-read` grant, then `formats.probe` to inspect format metadata. Parsing a format does not execute it.
+`file.write` creates a new binary file and rejects an existing destination. For UTF-8 notes or automation output, use `file.write_text("output/notes.txt", "Reviewed\n")` with the same declaration and grant. Derived `Source` values retain lineage to their input. For PE or ELF files, use `binary.analyze(path, max_bytes)` with a declared `file.read` effect and `--allow-read` grant, then `formats.probe` to inspect format metadata. Parsing a format does not execute it.
 
 ## Inspect a candidate instruction sequence
 

@@ -7059,17 +7059,19 @@ impl Codegen {
         args: &[Expr],
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
-        let ("write", [path, data]) = (name, args) else {
+        let ("write" | "write_text", [path, data]) = (name, args) else {
             return Err(format!("unknown native file function or wrong arguments: {name}"));
         };
         if self.expr(path, scope)? != Scalar::Str {
-            return Err("file.write path must be str".into());
+            return Err(format!("file.{name} path must be str"));
         }
         let path_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", path_slot * 8).unwrap();
-        let kind = match self.expr(data, scope)? {
-            Scalar::Bytes => 0,
-            Scalar::Source => 1,
+        let kind = match (name, self.expr(data, scope)?) {
+            ("write", Scalar::Bytes) => 0,
+            ("write", Scalar::Source) => 1,
+            ("write_text", Scalar::Str) => 2,
+            ("write_text", _) => return Err("file.write_text data must be str".into()),
             _ => return Err("file.write data must be bytes or Source".into()),
         };
         let module_dir = self.active_module.parent()

@@ -278,6 +278,71 @@ fn file_write_saves_patched_source_and_bytes_with_explicit_grant() {
     }
 }
 
+#[test]
+fn file_write_text_preserves_utf8_and_never_overwrites() {
+    let s = Sandbox::new();
+    let script = s.write(
+        "write-text.gak",
+        "requires { file.write }\nimport std.cli\nimport std.file\nprint file.write_text(cli.arg(0), \"Galeikan \\u{1f9ea}\\n\")\n",
+    );
+    let expected = "Galeikan 🧪\n".as_bytes();
+    assert_eq!(expected.len(), 14);
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let denied = Command::new(galeikan).arg("run").arg(&script)
+        .args(["--", "denied.txt"]).output().unwrap();
+    assert!(!denied.status.success());
+    assert!(!s.0.join("denied.txt").exists());
+    for engine in ["ast", "vm"] {
+        let name = format!("{engine}.txt");
+        let run = || Command::new(galeikan).arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-write"]).arg(&s.0)
+            .arg("--").arg(&name).output().unwrap();
+        let first = run();
+        assert!(first.status.success(), "{engine}: {}", String::from_utf8_lossy(&first.stderr));
+        assert_eq!(first.stdout, b"14\n");
+        assert_eq!(fs::read(s.0.join(&name)).unwrap(), expected);
+        assert!(!run().status.success(), "{engine} overwrote an existing file");
+        assert_eq!(fs::read(s.0.join(&name)).unwrap(), expected);
+    }
+    let built = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let bundled = Command::new(galeikan).arg("exec")
+        .arg(script.with_extension("gakb"))
+        .arg("--allow-write").arg(&s.0)
+        .args(["--", "bundle.txt"]).output().unwrap();
+    assert!(bundled.status.success(), "{}", String::from_utf8_lossy(&bundled.stderr));
+    assert_eq!(bundled.stdout, b"14\n");
+    assert_eq!(fs::read(s.0.join("bundle.txt")).unwrap(), expected);
+    if gcc_available() {
+        let compiled = s.compile(&script);
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let executable = PathBuf::from(String::from_utf8(compiled.stdout).unwrap().trim());
+        let run = || Command::new(&executable).arg("--allow-write").arg(&s.0)
+            .args(["--", "native.txt"]).output().unwrap();
+        let first = run();
+        assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+        assert_eq!(first.stdout, b"14\n");
+        assert_eq!(fs::read(s.0.join("native.txt")).unwrap(), expected);
+        assert!(!run().status.success(), "native program overwrote an existing file");
+        assert_eq!(fs::read(s.0.join("native.txt")).unwrap(), expected);
+    }
+    let missing_effect = s.write("missing-effect.gak",
+        "import std.file\nprint file.write_text(\"x.txt\", \"x\")\n");
+    let checked = Command::new(galeikan).arg("check").arg(&missing_effect).output().unwrap();
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("file.write"));
+    let wrong_type = s.write("wrong-text-type.gak",
+        "requires { file.write }\nimport std.file\nimport std.bytes\nprint file.write_text(\"x.txt\", bytes.from_hex(\"41\"))\n");
+    for native in [false, true] {
+        let mut command = Command::new(galeikan);
+        command.arg("check").arg(&wrong_type);
+        if native { command.arg("--native"); }
+        let checked = command.output().unwrap();
+        assert!(!checked.status.success());
+        assert!(String::from_utf8_lossy(&checked.stderr).contains("str"));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_accepts_full_dword_process_grants_in_all_engines() {

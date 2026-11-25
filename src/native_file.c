@@ -652,13 +652,13 @@ typedef struct {
 int64_t gak_native_write_file(const uint8_t *path_box, const void *data, int kind,
                               const uint8_t *base_box) {
     gak_file_error = NULL;
-    if (!data || (kind != 0 && kind != 1)) {
-        gak_failf("file.write data must be bytes or Source");
+    if (!data || (kind != 0 && kind != 1 && kind != 2)) {
+        gak_failf("invalid file output data");
         return -1;
     }
     const uint8_t *payload;
     uint64_t length;
-    if (kind == 0) {
+    if (kind == 0 || kind == 2) {
         length = *(const uint64_t *)data;
         payload = (const uint8_t *)data + 8;
     } else {
