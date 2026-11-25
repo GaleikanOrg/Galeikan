@@ -7141,6 +7141,36 @@ impl Runtime {
                     source.clone(), start, end, rva,
                 )?)))
             }
+            ("resource_count", [Value::Format(source, report)]) => Ok(Value::Int(
+                i64::try_from(report.resources(source.bytes())?.len())
+                    .map_err(|_| "PE resource count outside i64 range")?,
+            )),
+            (
+                "resource_type" | "resource_name" | "resource_language" | "resource_rva"
+                | "resource_size" | "resource_codepage" | "resource_data",
+                [Value::Format(source, report), index],
+            ) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "PE resource index out of range")?;
+                if name == "resource_data" {
+                    let (start, end, rva) = report.resource_data_range(source.bytes(), index)?;
+                    return Ok(Value::Source(Arc::new(Source::rva_view(
+                        source.clone(), start, end, rva,
+                    )?)));
+                }
+                let resource = report
+                    .resources(source.bytes())?
+                    .get(index)
+                    .ok_or("PE resource index out of range")?;
+                Ok(match name {
+                    "resource_type" => Value::Str(resource.kind.clone()),
+                    "resource_name" => Value::Str(resource.name.clone()),
+                    "resource_language" => Value::Str(resource.language.clone()),
+                    "resource_rva" => Value::UInt(resource.rva),
+                    "resource_codepage" => Value::UInt(resource.codepage as u64),
+                    _ => Value::Int(resource.size as i64),
+                })
+            }
             ("import_count", [Value::Format(source, report)]) => Ok(Value::Int(
                 i64::try_from(report.imports(source.bytes())?.len())
                     .map_err(|_| "import count outside i64 range")?,
@@ -9564,6 +9594,11 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "load_offset_u64" | "load_file_size_u64" | "load_address_u64" | "load_memory_size_u64" | "load_flags_u64") => (&[Format, Int], UInt),
         ("formats", "load_data") => (&[Format, Int], Source),
         ("formats", "resource_directory_view") => (&[Format], Source),
+        ("formats", "resource_count") => (&[Format], Int),
+        ("formats", "resource_type" | "resource_name" | "resource_language") => (&[Format, Int], Str),
+        ("formats", "resource_rva" | "resource_codepage") => (&[Format, Int], UInt),
+        ("formats", "resource_size") => (&[Format, Int], Int),
+        ("formats", "resource_data") => (&[Format, Int], Source),
         ("formats", "import_count" | "delay_import_count") => (&[Format], Int),
         ("formats", "import_fingerprint" | "dependency_fingerprint") => (&[Format], Str),
         ("formats", "export_count") => (&[Format], Int),

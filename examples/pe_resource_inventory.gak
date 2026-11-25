@@ -1,0 +1,35 @@
+# Inspect PE resources without executing the input file.
+# Run with: galeikan run examples/pe_resource_inventory.gak --allow-read <directory> -- <binary>
+requires { file.read }
+
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+import std.result
+
+fn payload(report: Format, index: i64) -> Result<Source> = formats.resource_data(report, index)
+
+let source = binary.analyze(cli.arg(0), 67108864)
+let report = formats.probe(source)
+if formats.kind(report) != "pe" {
+    print "PE input required"
+} else {
+    let total = formats.resource_count(report)
+    let shown = if total < 64 { total } else { 64 }
+    print "PE resource entries"
+    print total
+    for index in iter.range(shown) {
+        print formats.resource_type(report, index)
+        print formats.resource_name(report, index)
+        print formats.resource_language(report, index)
+        print formats.resource_rva(report, index)
+        print formats.resource_size(report, index)
+        print formats.resource_codepage(report, index)
+        if result.is_error(payload(report, index)) {
+            print "payload unavailable"
+        } else {
+            print binary.sha256(formats.resource_data(report, index))
+        }
+    }
+}

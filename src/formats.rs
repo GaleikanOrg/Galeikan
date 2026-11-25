@@ -303,6 +303,15 @@ struct CoffSymbol {
     aux_count: u8,
 }
 
+pub struct ResourceInfo {
+    pub kind: String,
+    pub name: String,
+    pub language: String,
+    pub rva: u64,
+    pub size: usize,
+    pub codepage: u32,
+}
+
 #[derive(Clone)]
 pub struct FormatReport {
     pub name: &'static str,
@@ -341,6 +350,7 @@ pub struct FormatReport {
     pe_delay_import_directory: Result<Option<(u64, u64)>, String>,
     pe_export_directory: Result<Option<(u64, u64)>, String>,
     pe_resource_directory: Result<Option<(NumericField, u64)>, String>,
+    pe_resources: Arc<OnceLock<Result<Vec<ResourceInfo>, String>>>,
     pe_relocation_directory: Result<Option<(u64, u64)>, String>,
     pe_certificate_directory: Result<Option<(u64, u64)>, String>,
     pe_debug_directory: Result<Option<(u64, u64)>, String>,
@@ -3398,6 +3408,72 @@ impl FormatReport {
         Ok((start, end, field.value))
     }
 
+    pub fn resources(&self, bytes: &[u8]) -> Result<&[ResourceInfo], String> {
+        self.pe_resources
+            .get_or_init(|| self.parse_pe_resources(bytes))
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(Clone::clone)
+    }
+
+    fn parse_pe_resources(&self, bytes: &[u8]) -> Result<Vec<ResourceInfo>, String> {
+        let (start, end, _) = match &self.pe_resource_directory {
+            Ok(None) if self.name.starts_with("PE") => return Ok(Vec::new()),
+            _ => self.pe_resource_directory_range(bytes.len())?,
+        };
+        let root = &bytes[start..end];
+        let mut visited = 0;
+        let mut resources = Vec::new();
+        for (kind, kind_target) in pe_resource_entries(root, 0, &mut visited)? {
+            let kind = pe_resource_label(root, kind)?;
+            let name_offset = pe_resource_subdirectory(kind_target)?;
+            for (name, name_target) in pe_resource_entries(root, name_offset, &mut visited)? {
+                let name = pe_resource_label(root, name)?;
+                let language_offset = pe_resource_subdirectory(name_target)?;
+                for (language, data_target) in
+                    pe_resource_entries(root, language_offset, &mut visited)?
+                {
+                    if data_target & 0x8000_0000 != 0 {
+                        return Err("PE resource language points to a directory".into());
+                    }
+                    let language = pe_resource_label(root, language)?;
+                    let data_at = (data_target & 0x7fff_ffff) as usize;
+                    let entry = root
+                        .get(data_at..data_at.checked_add(16).ok_or("PE resource offset overflow")?)
+                        .ok_or("PE resource data entry outside directory")?;
+                    if resources.len() >= 10_000 {
+                        return Err("PE resource entry limit exceeded".into());
+                    }
+                    resources.push(ResourceInfo {
+                        kind: kind.clone(),
+                        name: name.clone(),
+                        language,
+                        rva: u32::from_le_bytes(entry[0..4].try_into().unwrap()) as u64,
+                        size: u32::from_le_bytes(entry[4..8].try_into().unwrap()) as usize,
+                        codepage: u32::from_le_bytes(entry[8..12].try_into().unwrap()),
+                    });
+                }
+            }
+        }
+        Ok(resources)
+    }
+
+    pub fn resource_data_range(
+        &self,
+        bytes: &[u8],
+        index: usize,
+    ) -> Result<(usize, usize, u64), String> {
+        let resource = self
+            .resources(bytes)?
+            .get(index)
+            .ok_or("PE resource index out of range")?;
+        if resource.size == 0 || resource.size > 16 * 1024 * 1024 {
+            return Err("PE resource data size is outside the 1 B to 16 MiB limit".into());
+        }
+        let (start, end) = self.pe_rva_range(bytes.len(), resource.rva, resource.size)?;
+        Ok((start, end, resource.rva))
+    }
+
     pub fn pe_offset_rva(&self, captured_len: usize, offset: usize) -> Result<u64, String> {
         if !self.name.starts_with("PE") {
             return Err("formats.offset_rva requires a PE image".into());
@@ -3818,6 +3894,71 @@ fn pe_directory_indicator(
     }
 }
 
+fn pe_resource_entries(
+    root: &[u8],
+    offset: usize,
+    visited: &mut usize,
+) -> Result<Vec<(u32, u32)>, String> {
+    let header = root
+        .get(offset..offset.checked_add(16).ok_or("PE resource offset overflow")?)
+        .ok_or("PE resource directory header outside directory")?;
+    let named = u16::from_le_bytes([header[12], header[13]]) as usize;
+    let numbered = u16::from_le_bytes([header[14], header[15]]) as usize;
+    let count = named + numbered;
+    *visited = visited
+        .checked_add(count)
+        .ok_or("PE resource entry count overflow")?;
+    if *visited > 10_000 {
+        return Err("PE resource entry limit exceeded".into());
+    }
+    let entries_at = offset + 16;
+    let bytes = root
+        .get(entries_at..entries_at.checked_add(count * 8).ok_or("PE resource table overflow")?)
+        .ok_or("PE resource entries outside directory")?;
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|entry| {
+            (
+                u32::from_le_bytes(entry[0..4].try_into().unwrap()),
+                u32::from_le_bytes(entry[4..8].try_into().unwrap()),
+            )
+        })
+        .collect())
+}
+
+fn pe_resource_subdirectory(target: u32) -> Result<usize, String> {
+    if target & 0x8000_0000 == 0 {
+        return Err("PE resource entry does not point to a directory".into());
+    }
+    Ok((target & 0x7fff_ffff) as usize)
+}
+
+fn pe_resource_label(root: &[u8], value: u32) -> Result<String, String> {
+    if value & 0x8000_0000 == 0 {
+        if value > u16::MAX as u32 {
+            return Err("PE resource numeric identifier exceeds 16 bits".into());
+        }
+        return Ok(format!("#{value}"));
+    }
+    let offset = (value & 0x7fff_ffff) as usize;
+    let length = root
+        .get(offset..offset.checked_add(2).ok_or("PE resource name offset overflow")?)
+        .ok_or("PE resource name outside directory")?;
+    let units = u16::from_le_bytes([length[0], length[1]]) as usize;
+    if units > 4096 {
+        return Err("PE resource name exceeds 4096 UTF-16 units".into());
+    }
+    let start = offset + 2;
+    let raw = root
+        .get(start..start.checked_add(units * 2).ok_or("PE resource name size overflow")?)
+        .ok_or("PE resource name outside directory")?;
+    let text: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    String::from_utf16(&text).map_err(|_| "PE resource name is invalid UTF-16".into())
+}
+
 fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
     span(bytes, 0, 64)?;
     let pe_offset = usize::try_from(number(bytes, 0x3c, 4, false)?)
@@ -4151,6 +4292,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         pe_delay_import_directory,
         pe_export_directory,
         pe_resource_directory,
+        pe_resources: Arc::new(OnceLock::new()),
         pe_relocation_directory,
         pe_certificate_directory,
         pe_debug_directory,
@@ -4591,6 +4733,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         pe_delay_import_directory: Ok(None),
         pe_export_directory: Ok(None),
         pe_resource_directory: Ok(None),
+        pe_resources: Arc::new(OnceLock::new()),
         pe_relocation_directory: Ok(None),
         pe_certificate_directory: Ok(None),
         pe_debug_directory: Ok(None),
@@ -5788,6 +5931,58 @@ mod tests {
         let elf = probe(&elf64_with_load()).unwrap();
         assert_eq!(elf.signal("pe.resource_directory").unwrap(), "not_applicable");
         assert!(elf.pe_resource_directory_range(0x400).is_err());
+    }
+
+    #[test]
+    fn pe_resources_enumerate_named_entries_and_map_payloads() {
+        for plus in [false, true] {
+            let mut bytes = pe_with_exports(plus);
+            let first = if plus { 112 } else { 96 };
+            let count = if plus { 108 } else { 92 };
+            let directory = 0x98 + first + 2 * 8;
+            bytes[0x98 + count..0x98 + count + 4].copy_from_slice(&3_u32.to_le_bytes());
+            bytes[directory..directory + 4].copy_from_slice(&0x10c0_u32.to_le_bytes());
+            bytes[directory + 4..directory + 8].copy_from_slice(&0x100_u32.to_le_bytes());
+            let root = &mut bytes[0x2c0..0x3c0];
+            root[14..16].copy_from_slice(&1_u16.to_le_bytes());
+            root[16..20].copy_from_slice(&10_u32.to_le_bytes());
+            root[20..24].copy_from_slice(&0x8000_0020_u32.to_le_bytes());
+            root[0x20 + 12..0x20 + 14].copy_from_slice(&1_u16.to_le_bytes());
+            root[0x30..0x34].copy_from_slice(&0x8000_0080_u32.to_le_bytes());
+            root[0x34..0x38].copy_from_slice(&0x8000_0040_u32.to_le_bytes());
+            root[0x40 + 14..0x40 + 16].copy_from_slice(&1_u16.to_le_bytes());
+            root[0x50..0x54].copy_from_slice(&1033_u32.to_le_bytes());
+            root[0x54..0x58].copy_from_slice(&0x60_u32.to_le_bytes());
+            root[0x60..0x64].copy_from_slice(&0x1080_u32.to_le_bytes());
+            root[0x64..0x68].copy_from_slice(&4_u32.to_le_bytes());
+            root[0x68..0x6c].copy_from_slice(&1200_u32.to_le_bytes());
+            let name: Vec<u16> = "Résumé🔒".encode_utf16().collect();
+            root[0x80..0x82].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            for (index, unit) in name.iter().enumerate() {
+                root[0x82 + index * 2..0x84 + index * 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            bytes[0x280..0x284].copy_from_slice(b"GAK!");
+            let report = probe(&bytes).unwrap();
+            let resources = report.resources(&bytes).unwrap();
+            assert_eq!(resources.len(), 1);
+            assert_eq!((&*resources[0].kind, &*resources[0].name, &*resources[0].language), ("#10", "Résumé🔒", "#1033"));
+            assert_eq!((resources[0].rva, resources[0].size, resources[0].codepage), (0x1080, 4, 1200));
+            assert_eq!(report.resource_data_range(&bytes, 0).unwrap(), (0x280, 0x284, 0x1080));
+            assert!(report.resource_data_range(&bytes, 1).is_err());
+
+            bytes[0x2c0 + 0x60..0x2c0 + 0x64].copy_from_slice(&0x3000_u32.to_le_bytes());
+            assert!(probe(&bytes).unwrap().resource_data_range(&bytes, 0).is_err());
+            bytes[0x2c0 + 0x60..0x2c0 + 0x64].copy_from_slice(&0x1080_u32.to_le_bytes());
+            bytes[0x2c0 + 0x64..0x2c0 + 0x68].fill(0);
+            assert!(probe(&bytes).unwrap().resource_data_range(&bytes, 0).is_err());
+            bytes[0x2c0 + 0x64..0x2c0 + 0x68].copy_from_slice(&4_u32.to_le_bytes());
+
+            bytes[0x2c0 + 0x54..0x2c0 + 0x58].copy_from_slice(&0x8000_0060_u32.to_le_bytes());
+            assert!(probe(&bytes).unwrap().resources(&bytes).is_err());
+            bytes[0x2c0 + 0x54..0x2c0 + 0x58].copy_from_slice(&0x60_u32.to_le_bytes());
+            bytes[0x2c0 + 0x82..0x2c0 + 0x84].copy_from_slice(&0xd800_u16.to_le_bytes());
+            assert!(probe(&bytes).unwrap().resources(&bytes).is_err());
+        }
     }
 
     #[test]

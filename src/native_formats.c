@@ -3909,6 +3909,230 @@ void *gak_native_formats_resource_directory_view(const void *value) {
     return gak_pe_rva(format, rva, size);
 }
 
+typedef struct {
+    const uint8_t *root;
+    uint64_t length;
+    uint32_t labels[3];
+    uint64_t rva;
+    uint64_t size;
+    uint64_t codepage;
+} GakResourceInfo;
+
+static int gak_resource_label(const uint8_t *root, uint64_t length,
+                              uint32_t value, char *output, size_t capacity,
+                              size_t *written) {
+    if (!(value & 0x80000000u)) {
+        if (value > UINT16_MAX) {
+            gak_format_fail("PE resource numeric identifier exceeds 16 bits"); return 0;
+        }
+        if (output) {
+            int count = snprintf(output, capacity, "#%u", value);
+            if (count < 0 || (size_t)count >= capacity) {
+                gak_format_fail("PE resource label output overflow"); return 0;
+            }
+            *written = (size_t)count;
+        }
+        return 1;
+    }
+    uint64_t at = value & 0x7fffffffu;
+    if (!gak_span(length, at, 2)) {
+        gak_format_fail("PE resource name outside directory"); return 0;
+    }
+    uint64_t units = gak_number(root, at, 2, 0);
+    if (units > 4096) {
+        gak_format_fail("PE resource name exceeds 4096 UTF-16 units"); return 0;
+    }
+    at += 2;
+    if (!gak_span(length, at, units * 2)) {
+        gak_format_fail("PE resource name outside directory"); return 0;
+    }
+    size_t used = 0;
+    for (uint64_t index = 0; index < units; index++) {
+        uint32_t codepoint = (uint32_t)gak_number(root, at + index * 2, 2, 0);
+        if (codepoint >= 0xd800u && codepoint <= 0xdbffu) {
+            if (++index >= units) {
+                gak_format_fail("PE resource name is invalid UTF-16"); return 0;
+            }
+            uint32_t low = (uint32_t)gak_number(root, at + index * 2, 2, 0);
+            if (low < 0xdc00u || low > 0xdfffu) {
+                gak_format_fail("PE resource name is invalid UTF-16"); return 0;
+            }
+            codepoint = 0x10000u + ((codepoint - 0xd800u) << 10) + (low - 0xdc00u);
+        } else if (codepoint >= 0xdc00u && codepoint <= 0xdfffu) {
+            gak_format_fail("PE resource name is invalid UTF-16"); return 0;
+        }
+        if (output) {
+            size_t width = codepoint < 0x80u ? 1 : codepoint < 0x800u ? 2 :
+                           codepoint < 0x10000u ? 3 : 4;
+            if (used + width > capacity) {
+                gak_format_fail("PE resource label output overflow"); return 0;
+            }
+            if (width == 1) {
+                output[used++] = (char)codepoint;
+            } else if (width == 2) {
+                output[used++] = (char)(0xc0u | (codepoint >> 6));
+                output[used++] = (char)(0x80u | (codepoint & 0x3fu));
+            } else if (width == 3) {
+                output[used++] = (char)(0xe0u | (codepoint >> 12));
+                output[used++] = (char)(0x80u | ((codepoint >> 6) & 0x3fu));
+                output[used++] = (char)(0x80u | (codepoint & 0x3fu));
+            } else {
+                output[used++] = (char)(0xf0u | (codepoint >> 18));
+                output[used++] = (char)(0x80u | ((codepoint >> 12) & 0x3fu));
+                output[used++] = (char)(0x80u | ((codepoint >> 6) & 0x3fu));
+                output[used++] = (char)(0x80u | (codepoint & 0x3fu));
+            }
+        }
+    }
+    if (output) *written = used;
+    return 1;
+}
+
+static int gak_resource_dir(const uint8_t *root, uint64_t length, uint32_t at,
+                            uint64_t *count, uint64_t *visited) {
+    if (!gak_span(length, at, 16)) {
+        gak_format_fail("PE resource directory header outside directory"); return 0;
+    }
+    *count = gak_number(root, at + 12, 2, 0) + gak_number(root, at + 14, 2, 0);
+    if (*count > 10000 || *visited > 10000 - *count) {
+        gak_format_fail("PE resource entry limit exceeded"); return 0;
+    }
+    *visited += *count;
+    if (!gak_span(length, (uint64_t)at + 16, *count * 8)) {
+        gak_format_fail("PE resource entries outside directory"); return 0;
+    }
+    return 1;
+}
+
+static int gak_resource_scan(const GakFormat *format, int64_t selected,
+                             GakResourceInfo *out, uint64_t *count) {
+    if (!format || format->kind != 1) {
+        gak_format_fail("PE resources require a PE image"); return 0;
+    }
+    uint64_t field_at = 0, rva = 0;
+    int status = gak_pe_directory_status(format, 2u, &field_at, &rva);
+    *count = 0;
+    if (status == 0) {
+        if (selected >= 0) gak_format_fail("PE resource index out of range");
+        return selected < 0;
+    }
+    if (status != 1) {
+        gak_format_fail("incomplete PE resource directory"); return 0;
+    }
+    GakFormatRange *range = gak_native_formats_resource_directory_view(format);
+    if (!range) return 0;
+    const GakSourceHead *source = format->source;
+    const uint8_t *root = source->backing + 8 + source->start + range->start;
+    uint64_t length = range->end - range->start;
+    free(range);
+    format_memory -= sizeof(GakFormatRange);
+    uint64_t visited = 0, kinds = 0;
+    if (!gak_resource_dir(root, length, 0, &kinds, &visited)) return 0;
+    for (uint64_t kind_index = 0; kind_index < kinds; kind_index++) {
+        uint64_t at = 16 + kind_index * 8;
+        uint32_t kind = (uint32_t)gak_number(root, at, 4, 0);
+        uint32_t kind_target = (uint32_t)gak_number(root, at + 4, 4, 0);
+        if (!gak_resource_label(root, length, kind, NULL, 0, NULL)) return 0;
+        if (!(kind_target & 0x80000000u)) {
+            gak_format_fail("PE resource entry does not point to a directory"); return 0;
+        }
+        uint32_t names_at = kind_target & 0x7fffffffu;
+        uint64_t names = 0;
+        if (!gak_resource_dir(root, length, names_at, &names, &visited)) return 0;
+        for (uint64_t name_index = 0; name_index < names; name_index++) {
+            at = (uint64_t)names_at + 16 + name_index * 8;
+            uint32_t name = (uint32_t)gak_number(root, at, 4, 0);
+            uint32_t name_target = (uint32_t)gak_number(root, at + 4, 4, 0);
+            if (!gak_resource_label(root, length, name, NULL, 0, NULL)) return 0;
+            if (!(name_target & 0x80000000u)) {
+                gak_format_fail("PE resource entry does not point to a directory"); return 0;
+            }
+            uint32_t langs_at = name_target & 0x7fffffffu;
+            uint64_t languages = 0;
+            if (!gak_resource_dir(root, length, langs_at, &languages, &visited)) return 0;
+            for (uint64_t language_index = 0; language_index < languages; language_index++) {
+                at = (uint64_t)langs_at + 16 + language_index * 8;
+                uint32_t language = (uint32_t)gak_number(root, at, 4, 0);
+                uint32_t data_target = (uint32_t)gak_number(root, at + 4, 4, 0);
+                if (!gak_resource_label(root, length, language, NULL, 0, NULL)) return 0;
+                if (data_target & 0x80000000u) {
+                    gak_format_fail("PE resource language points to a directory"); return 0;
+                }
+                uint32_t data_at = data_target & 0x7fffffffu;
+                if (!gak_span(length, data_at, 16)) {
+                    gak_format_fail("PE resource data entry outside directory"); return 0;
+                }
+                if (*count >= 10000) {
+                    gak_format_fail("PE resource entry limit exceeded"); return 0;
+                }
+                if ((int64_t)*count == selected && out) {
+                    out->root = root; out->length = length;
+                    out->labels[0] = kind; out->labels[1] = name;
+                    out->labels[2] = language;
+                    out->rva = gak_number(root, data_at, 4, 0);
+                    out->size = gak_number(root, data_at + 4, 4, 0);
+                    out->codepage = gak_number(root, data_at + 8, 4, 0);
+                }
+                (*count)++;
+            }
+        }
+    }
+    if (selected >= 0 && (uint64_t)selected >= *count) {
+        gak_format_fail("PE resource index out of range"); return 0;
+    }
+    return 1;
+}
+
+int64_t gak_native_formats_resource_count(const void *value) {
+    gak_formats_error = NULL;
+    uint64_t count = 0;
+    if (!gak_resource_scan(value, -1, NULL, &count)) return -1;
+    return (int64_t)count;
+}
+
+void *gak_native_formats_resource_text(const void *value, int64_t index, int64_t part) {
+    gak_formats_error = NULL;
+    GakResourceInfo info = {0};
+    uint64_t count = 0;
+    if (index < 0 || part < 0 || part > 2 ||
+        !gak_resource_scan(value, index, &info, &count)) {
+        if (!gak_formats_error) gak_format_fail("PE resource index out of range");
+        return NULL;
+    }
+    char text[16384];
+    size_t length = 0;
+    if (!gak_resource_label(info.root, info.length, info.labels[part],
+                            text, sizeof(text), &length)) return NULL;
+    return gak_format_box(text, length);
+}
+
+uint64_t gak_native_formats_resource_number(const void *value, int64_t index, int64_t part) {
+    gak_formats_error = NULL;
+    GakResourceInfo info = {0};
+    uint64_t count = 0;
+    if (index < 0 || part < 0 || part > 2 ||
+        !gak_resource_scan(value, index, &info, &count)) {
+        if (!gak_formats_error) gak_format_fail("PE resource index out of range");
+        return 0;
+    }
+    return part == 0 ? info.rva : part == 1 ? info.size : info.codepage;
+}
+
+void *gak_native_formats_resource_data(const void *value, int64_t index) {
+    gak_formats_error = NULL;
+    GakResourceInfo info = {0};
+    uint64_t count = 0;
+    if (index < 0 || !gak_resource_scan(value, index, &info, &count)) {
+        if (!gak_formats_error) gak_format_fail("PE resource index out of range");
+        return NULL;
+    }
+    if (!info.size || info.size > 16u * 1024u * 1024u) {
+        gak_format_fail("PE resource data size is outside the 1 B to 16 MiB limit");
+        return NULL;
+    }
+    return gak_pe_rva(value, info.rva, info.size);
+}
+
 static int gak_pe_tls_number(const GakFormat *format, uint64_t rva,
                              unsigned width, uint64_t *value) {
     GakFormatRange *range = gak_pe_rva(format, rva, width);

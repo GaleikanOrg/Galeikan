@@ -6088,6 +6088,53 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_resource_directory_view", self.arg0()).unwrap();
                 return self.formats_range_result();
             }
+            ("resource_count", [report]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.resource_count expects Format".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_resource_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
+                return Ok(Scalar::Int);
+            }
+            (
+                "resource_type" | "resource_name" | "resource_language" | "resource_rva"
+                | "resource_size" | "resource_codepage" | "resource_data",
+                [report, index],
+            ) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                self.uses_formats = true;
+                let helper = if name == "resource_data" {
+                    "gak_native_formats_resource_data"
+                } else if matches!(name, "resource_type" | "resource_name" | "resource_language") {
+                    "gak_native_formats_resource_text"
+                } else {
+                    "gak_native_formats_resource_number"
+                };
+                let part = match name {
+                    "resource_type" | "resource_rva" => 0,
+                    "resource_name" | "resource_size" => 1,
+                    _ => 2,
+                };
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {part}\n    call {helper}", self.arg0(), report_slot * 8, self.arg1(), self.arg2()).unwrap();
+                if name == "resource_data" {
+                    return self.formats_range_result();
+                }
+                let ready = self.label();
+                if matches!(name, "resource_type" | "resource_name" | "resource_language") {
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                writeln!(self.code, "    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if name == "resource_size" { Scalar::Int } else { Scalar::UInt });
+            }
             ("rva" | "va" | "va_u64" | "pe_va", [report, address, count]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));

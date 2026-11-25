@@ -3552,18 +3552,39 @@ fn pe_resource_directory_view_matches_all_execution_modes() {
     pe[0x98 + 108..0x98 + 112].copy_from_slice(&3_u32.to_le_bytes());
     let directory = 0x98 + 112 + 2 * 8;
     pe[directory..directory + 4].copy_from_slice(&0x10c0_u32.to_le_bytes());
-    pe[directory + 4..directory + 8].copy_from_slice(&24_u32.to_le_bytes());
+    pe[directory + 4..directory + 8].copy_from_slice(&0x100_u32.to_le_bytes());
     let section = 0x98 + 0xf0;
     pe[section..section + 6].copy_from_slice(b".rsrc\0");
     pe[section + 8..section + 12].copy_from_slice(&0x200_u32.to_le_bytes());
     pe[section + 12..section + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
     pe[section + 16..section + 20].copy_from_slice(&0x200_u32.to_le_bytes());
     pe[section + 20..section + 24].copy_from_slice(&0x200_u32.to_le_bytes());
-    pe[0x2c0..0x2d8].copy_from_slice(&[0x42; 24]);
+    let root = &mut pe[0x2c0..0x3c0];
+    root[14..16].copy_from_slice(&1_u16.to_le_bytes());
+    root[16..20].copy_from_slice(&10_u32.to_le_bytes());
+    root[20..24].copy_from_slice(&0x8000_0020_u32.to_le_bytes());
+    root[0x20 + 12..0x20 + 14].copy_from_slice(&1_u16.to_le_bytes());
+    root[0x30..0x34].copy_from_slice(&0x8000_0080_u32.to_le_bytes());
+    root[0x34..0x38].copy_from_slice(&0x8000_0040_u32.to_le_bytes());
+    root[0x40 + 14..0x40 + 16].copy_from_slice(&1_u16.to_le_bytes());
+    root[0x50..0x54].copy_from_slice(&1033_u32.to_le_bytes());
+    root[0x54..0x58].copy_from_slice(&0x60_u32.to_le_bytes());
+    root[0x60..0x64].copy_from_slice(&0x1080_u32.to_le_bytes());
+    root[0x64..0x68].copy_from_slice(&4_u32.to_le_bytes());
+    root[0x68..0x6c].copy_from_slice(&1200_u32.to_le_bytes());
+    let name: Vec<u16> = "Résumé🔒".encode_utf16().collect();
+    root[0x80..0x82].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    for (index, unit) in name.iter().enumerate() {
+        root[0x82 + index * 2..0x84 + index * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    pe[0x280..0x284].copy_from_slice(b"GAK!");
     let mut absent = pe.clone();
     absent[directory..directory + 8].fill(0);
     let mut incomplete = pe.clone();
     incomplete[directory + 4..directory + 8].fill(0);
+    let mut malformed = pe.clone();
+    malformed[0x2c0 + 0x54..0x2c0 + 0x58]
+        .copy_from_slice(&0x8000_0060_u32.to_le_bytes());
     let hex = pe.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let absent_hex = absent
         .iter()
@@ -3573,9 +3594,13 @@ fn pe_resource_directory_view_matches_all_execution_modes() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    let malformed_hex = malformed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     let script = s.write(
         "pe-resources.gak",
-        &format!("from std.binary import from_hex, snapshot, size, sha256\nfrom std.formats import probe, signal, resource_directory_view\nfrom std.result import is_error\nfn resource(report: Format) -> Result<Source> = resource_directory_view(report)\nlet report = probe(snapshot(from_hex(\"{hex}\")))\nlet absent = probe(snapshot(from_hex(\"{absent_hex}\")))\nlet incomplete = probe(snapshot(from_hex(\"{incomplete_hex}\")))\nlet data = resource_directory_view(report)\nprint signal(report, \"pe.resource_directory\")\nprint size(data)\nprint sha256(data)\nprint signal(absent, \"pe.resource_directory\")\nprint is_error(resource(absent))\nprint signal(incomplete, \"pe.resource_directory\")\nprint is_error(resource(incomplete))\n"),
+        &format!("from std.binary import from_hex, snapshot, size, sha256\nfrom std.formats import probe, signal, resource_directory_view, resource_count, resource_type, resource_name, resource_language, resource_rva, resource_size, resource_codepage, resource_data\nfrom std.result import is_error\nfn resource(report: Format) -> Result<Source> = resource_directory_view(report)\nfn missing(report: Format) -> Result<Source> = resource_data(report, 2)\nfn scan(report: Format) -> Result<i64> = resource_count(report)\nlet report = probe(snapshot(from_hex(\"{hex}\")))\nlet absent = probe(snapshot(from_hex(\"{absent_hex}\")))\nlet incomplete = probe(snapshot(from_hex(\"{incomplete_hex}\")))\nlet malformed = probe(snapshot(from_hex(\"{malformed_hex}\")))\nlet data = resource_directory_view(report)\nprint signal(report, \"pe.resource_directory\")\nprint size(data)\nprint resource_count(report)\nprint resource_type(report, 0)\nprint resource_name(report, 0)\nprint resource_language(report, 0)\nprint resource_rva(report, 0)\nprint resource_size(report, 0)\nprint resource_codepage(report, 0)\nprint sha256(resource_data(report, 0))\nprint is_error(missing(report))\nprint resource_count(absent)\nprint signal(absent, \"pe.resource_directory\")\nprint is_error(resource(absent))\nprint signal(incomplete, \"pe.resource_directory\")\nprint is_error(resource(incomplete))\nprint is_error(scan(malformed))\n"),
     );
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
     let mut expected = None;
@@ -3591,7 +3616,10 @@ fn pe_resource_directory_view_matches_all_execution_modes() {
             "{engine}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(output.stdout.starts_with(b"present\n24\n"));
+        assert!(output.stdout.starts_with(
+            b"present\n256\n1\n#10\nR\xc3\xa9sum\xc3\xa9\xf0\x9f\x94\x92\n#1033\n4224\n4\n1200\n"
+        ));
+        assert!(output.stdout.ends_with(b"true\n0\nabsent\ntrue\nunknown\ntrue\ntrue\n"));
         if let Some(reference) = &expected {
             assert_eq!(&output.stdout, reference);
         } else {
