@@ -7099,6 +7099,10 @@ impl Codegen {
             "target_u64" => (5, Scalar::UInt),
             "data_target_u64" => (6, Scalar::UInt),
             "register_usage_complete" => (7, Scalar::Bool),
+            "memory_read" => (8, Scalar::Bool),
+            "memory_write" => (9, Scalar::Bool),
+            "memory_usage_complete" => (10, Scalar::Bool),
+            "implicit_stack_delta" => (11, Scalar::Int),
             _ => return Err(format!("unknown native asm function or wrong arguments: {name}")),
         };
         if args.len() != 1 || self.expr(&args[0], scope)? != Scalar::Instruction {

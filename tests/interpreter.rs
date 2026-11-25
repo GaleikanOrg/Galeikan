@@ -6819,6 +6819,8 @@ fn x86_instructions_keep_source_context_in_ast_vm_bundles_and_python_calls() {
     assert_eq!(value["value"]["$galeikan"], "Instruction");
     assert_eq!(value["value"]["target"], "0x1007");
     assert_eq!(value["value"]["size"], 5);
+    assert_eq!(value["value"]["memory_write"], true);
+    assert_eq!(value["value"]["implicit_stack_delta"], -8);
     assert!(value["value"]["origin"]
         .as_str()
         .unwrap()

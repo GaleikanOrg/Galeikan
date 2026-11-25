@@ -69,6 +69,10 @@ pub struct Decoded {
     pub flags_read: Vec<String>,
     pub flags_modified: Vec<String>,
     pub register_usage_complete: bool,
+    pub memory_read: bool,
+    pub memory_write: bool,
+    pub memory_usage_complete: bool,
+    pub implicit_stack_delta: i64,
 }
 
 #[derive(Debug)]
@@ -182,7 +186,19 @@ impl DecodeContext {
             .then(|| instruction.ip_rel_memory_address());
         let info = self
             .info_factory
-            .info_options(&instruction, InstructionInfoOptions::NO_MEMORY_USAGE);
+            .info_options(&instruction, InstructionInfoOptions::NONE);
+        let memory_read = info.used_memory().iter().any(|memory| {
+            matches!(
+                memory.access(),
+                OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            )
+        });
+        let memory_write = info.used_memory().iter().any(|memory| {
+            matches!(
+                memory.access(),
+                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            )
+        });
         let mut register_reads = Vec::new();
         let mut register_writes = Vec::new();
         for register in info.used_registers() {
@@ -216,6 +232,10 @@ impl DecodeContext {
             flags_read,
             flags_modified,
             register_usage_complete: !instruction.is_save_restore_instruction(),
+            memory_read,
+            memory_write,
+            memory_usage_complete: !instruction.is_save_restore_instruction(),
+            implicit_stack_delta: i64::from(instruction.stack_pointer_increment()),
         })
     }
 }
@@ -732,6 +752,36 @@ mod tests {
 
         let fxsave = decode(b"\x0f\xae\x00", 0, 0x1000, 64).unwrap();
         assert!(!fxsave.register_usage_complete);
+    }
+
+    #[test]
+    fn memory_access_and_implicit_stack_effects_are_reported() {
+        let load = decode(b"\x48\x8b\x43\x08", 0, 0x1000, 64).unwrap();
+        assert!(load.memory_read);
+        assert!(!load.memory_write);
+        assert!(load.memory_usage_complete);
+        assert_eq!(load.implicit_stack_delta, 0);
+
+        let store = decode(b"\x48\x89\x43\x08", 0, 0x1000, 64).unwrap();
+        assert!(!store.memory_read);
+        assert!(store.memory_write);
+
+        let update = decode(b"\x48\x01\x03", 0, 0x1000, 64).unwrap();
+        assert!(update.memory_read && update.memory_write);
+
+        let push = decode(b"\x50", 0, 0x1000, 64).unwrap();
+        assert!(push.memory_write);
+        assert_eq!(push.implicit_stack_delta, -8);
+
+        let ret = decode(b"\xc3", 0, 0x1000, 64).unwrap();
+        assert!(ret.memory_read);
+        assert_eq!(ret.implicit_stack_delta, 8);
+
+        let explicit = decode(b"\x48\x83\xc4\x08", 0, 0x1000, 64).unwrap();
+        assert_eq!(explicit.implicit_stack_delta, 0);
+
+        let fxsave = decode(b"\x0f\xae\x00", 0, 0x1000, 64).unwrap();
+        assert!(!fxsave.memory_usage_complete);
     }
 
     #[test]

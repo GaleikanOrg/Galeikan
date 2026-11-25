@@ -1195,6 +1195,26 @@ pub unsafe extern "C" fn galeikan_asm_instruction_flow(
         .map_or(0, |value| copy_text(value.flow, output, capacity))
 }
 
+/// # Safety
+/// A non-null `handle` must be a live instruction handle. Kinds 1–4 report
+/// memory read, memory write, memory-usage completeness, and implicit stack delta.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_analysis(
+    handle: *const c_void,
+    kind: u32,
+) -> i64 {
+    let Some(value) = (unsafe { handle.cast::<asm::Decoded>().as_ref() }) else {
+        return 0;
+    };
+    match kind {
+        1 => i64::from(value.memory_read),
+        2 => i64::from(value.memory_write),
+        3 => i64::from(value.memory_usage_complete),
+        4 => value.implicit_stack_delta,
+        _ => 0,
+    }
+}
+
 macro_rules! string_list_accessors {
     ($count:ident, $get:ident, $field:ident) => {
         /// # Safety

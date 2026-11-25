@@ -86,6 +86,9 @@ int32_t galeikan_asm_sha256(const uint8_t *bytes, size_t length, uint8_t *output
 int32_t galeikan_asm_instruction_target(const void *handle, uint64_t *output);
 int32_t galeikan_asm_instruction_data_target(const void *handle, uint64_t *output);
 int32_t galeikan_asm_instruction_register_usage_complete(const void *handle);
+/* kind: 1=memory read, 2=memory write, 3=memory usage complete,
+ * 4=implicit stack-pointer delta. */
+int64_t galeikan_asm_instruction_analysis(const void *handle, uint32_t kind);
 size_t galeikan_asm_instruction_text(const void *handle, uint8_t *output, size_t capacity);
 size_t galeikan_asm_instruction_mnemonic(const void *handle, uint8_t *output, size_t capacity);
 size_t galeikan_asm_instruction_flow(const void *handle, uint8_t *output, size_t capacity);

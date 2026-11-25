@@ -965,6 +965,10 @@ uint64_t gak_native_asm_number(const GakAsmInstruction *instruction, uint32_t ki
             return 0;
         }
         case 7: return (uint64_t)galeikan_asm_instruction_register_usage_complete(instruction->decoded);
+        case 8: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 1);
+        case 9: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 2);
+        case 10: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 3);
+        case 11: return (uint64_t)galeikan_asm_instruction_analysis(instruction->decoded, 4);
         default:
             gak_asm_fail("unknown instruction numeric field");
             return 0;

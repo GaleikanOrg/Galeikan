@@ -1806,6 +1806,10 @@ fn encode_call_value(value: Value) -> Result<JsonValue, String> {
             "flags_read": instruction.decoded.flags_read,
             "flags_modified": instruction.decoded.flags_modified,
             "register_usage_complete": instruction.decoded.register_usage_complete,
+            "memory_read": instruction.decoded.memory_read,
+            "memory_write": instruction.decoded.memory_write,
+            "memory_usage_complete": instruction.decoded.memory_usage_complete,
+            "implicit_stack_delta": instruction.decoded.implicit_stack_delta,
             "source": instruction.source.label, "origin": instruction.source.provenance(),
             "sha256": instruction.source.sha256,
             "source_lineage": instruction.source.lineage()
@@ -6799,6 +6803,14 @@ impl Runtime {
             ("register_usage_complete", [Value::Instruction(i)]) => {
                 Ok(Value::Bool(i.decoded.register_usage_complete))
             }
+            ("memory_read", [Value::Instruction(i)]) => Ok(Value::Bool(i.decoded.memory_read)),
+            ("memory_write", [Value::Instruction(i)]) => Ok(Value::Bool(i.decoded.memory_write)),
+            ("memory_usage_complete", [Value::Instruction(i)]) => {
+                Ok(Value::Bool(i.decoded.memory_usage_complete))
+            }
+            ("implicit_stack_delta", [Value::Instruction(i)]) => {
+                Ok(Value::Int(i.decoded.implicit_stack_delta))
+            }
             (
                 "register_reads" | "register_writes" | "flags_read" | "flags_modified",
                 [Value::Instruction(i)],
@@ -9382,14 +9394,17 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
             check_arguments(&qualified, args, &[Instruction])?;
             return Ok(Type::List(Some(ResultKind::Str)));
         }
-        if name == "register_usage_complete" {
+        if matches!(
+            name,
+            "register_usage_complete" | "memory_read" | "memory_write" | "memory_usage_complete"
+        ) {
             check_arguments(&qualified, args, &[Instruction])?;
             return Ok(Bool);
         }
         let result = match name {
             "text" | "mnemonic" | "flow" | "address" | "target" => Str,
             "address_u64" | "target_u64" | "data_target_u64" => UInt,
-            "size" | "offset" | "next" => Int,
+            "size" | "offset" | "next" | "implicit_stack_delta" => Int,
             "source" => Source,
             "bytes" => Bytes,
             _ => return Err(format!("unknown standard function {qualified}")),

@@ -6493,6 +6493,57 @@ fn native_asm_register_flags_and_block_instruction_match_vm() {
 }
 
 #[test]
+fn native_asm_memory_and_stack_effects_match_interpreters() {
+    let s = Sandbox::new();
+    let script = s.write(
+        "memory-effects.gak",
+        r#"import std.binary
+import std.asm
+let code = binary.snapshot(binary.from_hex("48 8b 43 08 48 89 43 08 48 01 03 50 c3 48 83 c4 08"))
+let load = asm.decode(code, 0, 64)
+let store = asm.decode(code, 4, 64)
+let update = asm.decode(code, 8, 64)
+let push = asm.decode(code, 11, 64)
+let ret = asm.decode(code, 12, 64)
+let explicit = asm.decode(code, 13, 64)
+let fxsave = asm.decode(binary.snapshot(binary.from_hex("0f ae 00")), 0, 64)
+print asm.memory_read(load)
+print asm.memory_write(load)
+print asm.memory_read(store)
+print asm.memory_write(store)
+print asm.memory_read(update)
+print asm.memory_write(update)
+print asm.memory_write(push)
+print asm.implicit_stack_delta(push)
+print asm.memory_read(ret)
+print asm.implicit_stack_delta(ret)
+print asm.implicit_stack_delta(explicit)
+print asm.memory_usage_complete(fxsave)
+"#,
+    );
+    let expected = b"true\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\n-8\ntrue\n8\n0\nfalse\n";
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    if gcc_available() {
+        let compiled = s.compile(&script);
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let executable = PathBuf::from(String::from_utf8(compiled.stdout).unwrap().trim());
+        let native = Command::new(executable).output().unwrap();
+        assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(native.stdout, expected);
+    }
+}
+
+#[test]
 fn native_compiler_removes_temporary_c_helpers_after_success_and_failure() {
     if !gcc_available() {
         return;
