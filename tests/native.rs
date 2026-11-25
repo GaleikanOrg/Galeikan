@@ -6563,6 +6563,60 @@ print is_error(negative_index())
 }
 
 #[test]
+fn native_asm_explicit_operands_match_interpreters() {
+    let s = Sandbox::new();
+    let script = s.write(
+        "operands.gak",
+        r#"import std.binary
+import std.asm
+from std.result import is_error
+let mov = asm.decode(binary.snapshot(binary.from_hex("48 b8 ff ff ff ff ff ff ff ff")), 0, 64)
+let add = asm.decode(binary.snapshot(binary.from_hex("48 83 c0 ff")), 0, 64)
+let load = asm.decode(binary.snapshot(binary.from_hex("48 8b 43 08")), 0, 64)
+let call = asm.decode(binary.snapshot(binary.from_hex("e8 01 00 00 00")), 0, 64)
+let nop = asm.decode(binary.snapshot(binary.from_hex("90")), 0, 64)
+fn bad_index() -> Result<str> = asm.operand_kind(load, 2)
+fn negative_index() -> Result<str> = asm.operand_kind(load, -1)
+fn wrong_register() -> Result<str> = asm.operand_register(load, 1)
+fn wrong_immediate() -> Result<u64> = asm.operand_immediate_u64(load, 1)
+print asm.operand_count(mov)
+print asm.operand_kind(mov, 0)
+print asm.operand_register(mov, 0)
+print asm.operand_kind(mov, 1)
+print asm.operand_immediate_u64(mov, 1)
+print asm.operand_immediate_i64(add, 1)
+print asm.operand_kind(load, 1)
+print asm.operand_kind(call, 0)
+print asm.operand_count(nop)
+print is_error(bad_index())
+print is_error(negative_index())
+print is_error(wrong_register())
+print is_error(wrong_immediate())
+"#,
+    );
+    let expected = b"2\nregister\nrax\nimmediate\n18446744073709551615\n-1\nmemory\nnear_branch\n0\ntrue\ntrue\ntrue\ntrue\n";
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    if gcc_available() {
+        let compiled = s.compile(&script);
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let executable = PathBuf::from(String::from_utf8(compiled.stdout).unwrap().trim());
+        let native = Command::new(executable).output().unwrap();
+        assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(native.stdout, expected);
+    }
+}
+
+#[test]
 fn native_compiler_removes_temporary_c_helpers_after_success_and_failure() {
     if !gcc_available() {
         return;

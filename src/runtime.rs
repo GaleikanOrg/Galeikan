@@ -1810,6 +1810,7 @@ fn encode_call_value(value: Value) -> Result<JsonValue, String> {
             "memory_write": instruction.decoded.memory_write,
             "memory_usage_complete": instruction.decoded.memory_usage_complete,
             "memory_accesses": instruction.decoded.memory_accesses,
+            "operands": instruction.decoded.operands,
             "implicit_stack_delta": instruction.decoded.implicit_stack_delta,
             "source": instruction.source.label, "origin": instruction.source.provenance(),
             "sha256": instruction.source.sha256,
@@ -6815,6 +6816,30 @@ impl Runtime {
             ("memory_access_count", [Value::Instruction(i)]) => {
                 Ok(Value::Int(i.decoded.memory_accesses.len() as i64))
             }
+            ("operand_count", [Value::Instruction(i)]) => {
+                Ok(Value::Int(i.decoded.operands.len() as i64))
+            }
+            (
+                "operand_kind" | "operand_register" | "operand_immediate_u64"
+                | "operand_immediate_i64",
+                [Value::Instruction(i), index],
+            ) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "operand index out of range")?;
+                let operand = i.decoded.operands.get(index).ok_or("operand index out of range")?;
+                match name {
+                    "operand_kind" => Ok(Value::Str(operand.kind.into())),
+                    "operand_register" if operand.kind == "register" => {
+                        Ok(Value::Str(operand.register.clone()))
+                    }
+                    "operand_register" => Err("operand is not a register".into()),
+                    "operand_immediate_u64" => operand.immediate.map(Value::UInt)
+                        .ok_or_else(|| "operand is not an immediate".into()),
+                    "operand_immediate_i64" => operand.immediate.map(|value| Value::Int(value as i64))
+                        .ok_or_else(|| "operand is not an immediate".into()),
+                    _ => unreachable!(),
+                }
+            }
             (
                 "memory_access_kind" | "memory_access_segment" | "memory_access_base"
                 | "memory_access_index" | "memory_access_scale"
@@ -9417,9 +9442,17 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
             check_arguments(&qualified, args, &[Instruction])?;
             return Ok(Type::List(Some(ResultKind::UInt)));
         }
-        if name == "memory_access_count" {
+        if matches!(name, "memory_access_count" | "operand_count") {
             check_arguments(&qualified, args, &[Instruction])?;
             return Ok(Int);
+        }
+        if matches!(name, "operand_kind" | "operand_register" | "operand_immediate_u64" | "operand_immediate_i64") {
+            check_arguments(&qualified, args, &[Instruction, Int])?;
+            return Ok(match name {
+                "operand_immediate_u64" => UInt,
+                "operand_immediate_i64" => Int,
+                _ => Str,
+            });
         }
         if matches!(
             name,

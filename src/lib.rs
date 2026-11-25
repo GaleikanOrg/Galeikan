@@ -1224,6 +1224,52 @@ pub unsafe extern "C" fn galeikan_asm_instruction_memory_count(handle: *const c_
 }
 
 /// # Safety
+/// A non-null `handle` must be a live instruction handle.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_operand_count(handle: *const c_void) -> usize {
+    unsafe { handle.cast::<asm::Decoded>().as_ref() }
+        .map_or(0, |value| value.operands.len())
+}
+
+/// # Safety
+/// `handle` must be live; non-null `output` must be writable for `capacity`
+/// bytes. Kind 1 returns operand class; kind 2 returns explicit register.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_operand_text(
+    handle: *const c_void,
+    index: usize,
+    kind: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Some(operand) = (unsafe { handle.cast::<asm::Decoded>().as_ref() })
+        .and_then(|value| value.operands.get(index))
+    else {
+        return 0;
+    };
+    let text = match kind {
+        1 => operand.kind,
+        2 if operand.kind == "register" => &operand.register,
+        _ => return 0,
+    };
+    copy_text(text, output, capacity)
+}
+
+/// # Safety
+/// `handle` must be live; `output` must be a writable `u64` slot.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_asm_instruction_operand_immediate(
+    handle: *const c_void,
+    index: usize,
+    output: *mut u64,
+) -> i32 {
+    let value = (unsafe { handle.cast::<asm::Decoded>().as_ref() })
+        .and_then(|instruction| instruction.operands.get(index))
+        .and_then(|operand| operand.immediate);
+    optional_address(value, output)
+}
+
+/// # Safety
 /// `handle` must be live and `output` must be a writable `u64` slot.
 /// Kinds 1–4 return scale, unsigned displacement, size, and the same
 /// displacement bits interpreted as signed `i64`.

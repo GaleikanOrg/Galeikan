@@ -73,7 +73,15 @@ pub struct Decoded {
     pub memory_write: bool,
     pub memory_usage_complete: bool,
     pub memory_accesses: Vec<MemoryAccess>,
+    pub operands: Vec<DecodedOperand>,
     pub implicit_stack_delta: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DecodedOperand {
+    pub kind: &'static str,
+    pub register: String,
+    pub immediate: Option<u64>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -240,6 +248,37 @@ impl DecodeContext {
                 size: memory.memory_size().size() as i64,
             })
             .collect();
+        let operands = (0..instruction.op_count())
+            .map(|index| {
+                let kind = instruction.op_kind(index);
+                let label = match kind {
+                    OpKind::Register => "register",
+                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
+                        "near_branch"
+                    }
+                    OpKind::FarBranch16 | OpKind::FarBranch32 => "far_branch",
+                    OpKind::Immediate8
+                    | OpKind::Immediate8_2nd
+                    | OpKind::Immediate16
+                    | OpKind::Immediate32
+                    | OpKind::Immediate64
+                    | OpKind::Immediate8to16
+                    | OpKind::Immediate8to32
+                    | OpKind::Immediate8to64
+                    | OpKind::Immediate32to64 => "immediate",
+                    _ => "memory",
+                };
+                DecodedOperand {
+                    kind: label,
+                    register: if kind == OpKind::Register {
+                        register_name(instruction.op_register(index))
+                    } else {
+                        String::new()
+                    },
+                    immediate: instruction.try_immediate(index).ok(),
+                }
+            })
+            .collect();
         let mut register_reads = Vec::new();
         let mut register_writes = Vec::new();
         for register in info.used_registers() {
@@ -277,6 +316,7 @@ impl DecodeContext {
             memory_write,
             memory_usage_complete: !instruction.is_save_restore_instruction(),
             memory_accesses,
+            operands,
             implicit_stack_delta: i64::from(instruction.stack_pointer_increment()),
         })
     }
@@ -848,6 +888,29 @@ mod tests {
 
         let lea = decode(b"\x48\x8d\x44\x8b\x20", 0, 0x1000, 64).unwrap();
         assert!(lea.memory_accesses.is_empty());
+    }
+
+    #[test]
+    fn explicit_operands_preserve_registers_and_immediate_bits() {
+        let mov = decode(b"\x48\xb8\xff\xff\xff\xff\xff\xff\xff\xff", 0, 0x1000, 64).unwrap();
+        assert_eq!(mov.operands.len(), 2);
+        assert_eq!(mov.operands[0].kind, "register");
+        assert_eq!(mov.operands[0].register, "rax");
+        assert_eq!(mov.operands[0].immediate, None);
+        assert_eq!(mov.operands[1].kind, "immediate");
+        assert_eq!(mov.operands[1].immediate, Some(u64::MAX));
+
+        let load = decode(b"\x48\x8b\x43\x08", 0, 0x1000, 64).unwrap();
+        assert_eq!(load.operands[0].register, "rax");
+        assert_eq!(load.operands[1].kind, "memory");
+        assert_eq!(load.operands[1].immediate, None);
+
+        let add = decode(b"\x48\x83\xc0\xff", 0, 0x1000, 64).unwrap();
+        assert_eq!(add.operands[1].immediate, Some(u64::MAX));
+        let call = decode(b"\xe8\x01\0\0\0", 0, 0x1000, 64).unwrap();
+        assert_eq!(call.operands[0].kind, "near_branch");
+        assert_eq!(call.operands[0].immediate, None);
+        assert!(decode(b"\x90", 0, 0x1000, 64).unwrap().operands.is_empty());
     }
 
     #[test]

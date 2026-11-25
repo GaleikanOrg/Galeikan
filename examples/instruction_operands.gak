@@ -1,0 +1,15 @@
+import std.binary
+import std.asm
+
+let code = binary.snapshot(binary.from_hex("48 83 c0 ff 48 8b 43 08"))
+let arithmetic = asm.decode(code, 0, 64)
+let load = asm.decode(code, 4, 64)
+
+print asm.mnemonic(arithmetic)
+print asm.operand_count(arithmetic)
+print asm.operand_kind(arithmetic, 0)
+print asm.operand_register(arithmetic, 0)
+print asm.operand_kind(arithmetic, 1)
+print asm.operand_immediate_i64(arithmetic, 1)
+print asm.operand_kind(load, 1)
+print asm.memory_access_base(load, 0)

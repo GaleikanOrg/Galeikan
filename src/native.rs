@@ -7086,6 +7086,30 @@ impl Codegen {
             writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_asm_decode\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), source_slot * 8, self.arg1(), offset_slot * 8, self.arg2(), ip_slot * 8, self.arg3()).unwrap();
             return Ok(Scalar::Instruction);
         }
+        let operand_field = match name {
+            "operand_kind" => Some((1, Scalar::Str)),
+            "operand_register" => Some((2, Scalar::Str)),
+            "operand_immediate_u64" => Some((0, Scalar::UInt)),
+            "operand_immediate_i64" => Some((0, Scalar::Int)),
+            _ => None,
+        };
+        if let Some((field, result)) = operand_field {
+            if args.len() != 2 || self.expr(&args[0], scope)? != Scalar::Instruction {
+                return Err(format!("asm.{name} expects Instruction, i64"));
+            }
+            let instruction_slot = self.reserve_slot()?;
+            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", instruction_slot * 8).unwrap();
+            if self.expr(&args[1], scope)? != Scalar::Int {
+                return Err(format!("asm.{name} index must be i64"));
+            }
+            let ready = self.label();
+            if result == Scalar::Str {
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {field}\n    call gak_native_asm_operand_text\n    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_asm_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), instruction_slot * 8, self.arg1(), self.arg2()).unwrap();
+            } else {
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_asm_operand_number\n    mov r11, QWORD PTR [rip+gak_asm_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), instruction_slot * 8, self.arg1()).unwrap();
+            }
+            return Ok(result);
+        }
         let memory_field = match name {
             "memory_access_kind" => Some((1, Scalar::Str)),
             "memory_access_segment" => Some((2, Scalar::Str)),
@@ -7138,6 +7162,7 @@ impl Codegen {
             "memory_usage_complete" => (10, Scalar::Bool),
             "implicit_stack_delta" => (11, Scalar::Int),
             "memory_access_count" => (12, Scalar::Int),
+            "operand_count" => (13, Scalar::Int),
             _ => return Err(format!("unknown native asm function or wrong arguments: {name}")),
         };
         if args.len() != 1 || self.expr(&args[0], scope)? != Scalar::Instruction {
