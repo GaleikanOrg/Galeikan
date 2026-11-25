@@ -1,0 +1,88 @@
+# Static PE/ELF triage template. It never executes the inspected file.
+# Run with: galeikan run examples/binary_triage.gak --allow-read <directory> -- <binary>
+requires { file.read }
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+import std.result
+
+fn entry_bytes(report: Format) -> Result<Source> = formats.entry_view(report, 16)
+
+fn section_bytes(part: Section) -> Result<Source> = formats.data(part)
+
+fn inspect_sections(report: Format) -> i64 {
+    var wx_count: i64 = 0
+    let total = formats.count(report)
+    let shown = if total < 64 { total } else { 64 }
+    for index in iter.range(shown) {
+        let part = formats.section(report, index)
+        print formats.name(part)
+        print formats.offset(part)
+        print formats.size(part)
+        if std.result.is_error(section_bytes(part)) {
+            print "section data unavailable"
+        } else {
+            print binary.value(binary.entropy(formats.data(part)))
+        }
+        if formats.writable(part) and formats.executable(part) {
+            print "writable and executable"
+            wx_count = wx_count + 1
+        }
+    }
+    return wx_count
+}
+
+let source: Source = binary.analyze(cli.arg(0), 67108864)
+let report: Format = formats.probe(source)
+
+print "Galeikan static binary triage"
+print "source"
+print cli.arg(0)
+print "SHA-256"
+print binary.sha256(source)
+print "size (bytes)"
+print binary.size(source)
+print "format / bits / endian / architecture"
+print formats.kind(report)
+print formats.bits(report)
+print formats.endian(report)
+print formats.arch(report)
+print "dependency fingerprint"
+print formats.dependency_fingerprint(report)
+print "entry bytes"
+if std.result.is_error(entry_bytes(report)) {
+    print "entry bytes unavailable"
+} else {
+    print binary.hexdump(formats.entry_view(report, 16))
+}
+
+if formats.kind(report) == "pe" {
+    print "regular / delayed imports"
+    print formats.import_count(report)
+    print formats.delay_import_count(report)
+    print "import fingerprint"
+    print formats.import_fingerprint(report)
+    print "dynamic base / NX / CFG / writable-executable section"
+    print formats.signal(report, "pe.dynamic_base")
+    print formats.signal(report, "pe.nx_compat")
+    print formats.signal(report, "pe.guard_cf")
+    print formats.signal(report, "pe.section_wx")
+} else {
+    print "needed libraries"
+    print formats.needed_count(report)
+    print "position independent / non-executable stack / RELRO / bind now / RWX load"
+    print formats.signal(report, "elf.et_dyn")
+    print formats.signal(report, "elf.gnu_stack_nx")
+    print formats.signal(report, "elf.gnu_relro")
+    print formats.signal(report, "elf.bind_now")
+    print formats.signal(report, "elf.load_rwx")
+}
+
+print "sections: name, file offset, file size, entropy in millibits per byte"
+print "showing at most 64 sections"
+if true {
+    let wx_count = inspect_sections(report)
+    print "writable-executable sections among those shown"
+    print wx_count
+}

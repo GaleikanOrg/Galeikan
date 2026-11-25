@@ -165,6 +165,15 @@ print write("output.bin", modified)
 
 `dependency_fingerprint` uses a separate versioned SHA-256 domain for PE and ELF. It includes PE regular/delayed status or ELF `DT_NEEDED` names, sorts length-prefixed records, ASCII-case-normalizes PE names while preserving case-sensitive ELF names, and caps canonical records at 16 MiB. It is an inventory comparison key, not a file hash or a malware verdict.
 
+The [static triage template](../examples/binary_triage.gak) combines these APIs into a bounded PE/ELF first pass. It reports the whole-file SHA-256, format and entry bytes, dependency fingerprint, format-specific protection signals, and up to 64 sections with their file ranges and entropy. Unavailable entry bytes or section data are labeled rather than terminating the report. Writable-executable sections are counted among those shown. It reads at most 64 MiB, does not execute the target, and does not assign a malware verdict. Run it with an explicit read grant and a binary path:
+
+```sh
+galeikan run examples/binary_triage.gak --allow-read /path/to/binaries -- /path/to/binaries/sample
+galeikan run examples/binary_triage.gak --engine vm --allow-read /path/to/binaries -- /path/to/binaries/sample
+```
+
+For native use, first run `galeikan check examples/binary_triage.gak --native`, then compile it. The generated executable also needs `--allow-read /path/to/binaries -- /path/to/binaries/sample` when invoked. On Windows, replace the directory and sample paths with Windows paths.
+
 #### CLR metadata within `std.formats`
 
 These accessors operate on the parsed CLR metadata of a PE file and fail cleanly if the required directory/table is missing or malformed. Table indices and blob lengths are bounded.
