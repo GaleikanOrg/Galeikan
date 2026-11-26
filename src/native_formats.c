@@ -842,6 +842,9 @@ typedef struct {
     uint64_t core_count;
     uint64_t core_offset;
     uint64_t core_size;
+    uint64_t auxv_count;
+    uint64_t auxv_offset;
+    uint64_t auxv_size;
 } GakElfNoteSelection;
 
 static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
@@ -884,6 +887,13 @@ static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
             result->core_count++;
             result->core_offset = offset + cursor;
             result->core_size = data_size;
+        }
+        if (kind == 6u &&
+            ((name_size == 5 && memcmp(name, "CORE\0", 5) == 0) ||
+             (name_size == 4 && memcmp(name, "CORE", 4) == 0))) {
+            result->auxv_count++;
+            result->auxv_offset = offset + cursor;
+            result->auxv_size = data_size;
         }
         if (selected >= 0 && (uint64_t)selected == result->count) {
             result->name = name;
@@ -1103,6 +1113,102 @@ int64_t gak_native_formats_core_file_count(const void *value) {
     GakCoreFileSelection result = {0};
     if (!gak_core_file_scan(value, -1, NULL, &result)) return -1;
     return (int64_t)result.count;
+}
+
+typedef struct {
+    uint64_t count;
+    uint64_t tag;
+    uint64_t value;
+    int present;
+    int found;
+} GakCoreAuxvSelection;
+
+static int gak_core_auxv_scan(const void *value, int64_t selected,
+                              const uint64_t *tag, GakCoreAuxvSelection *result) {
+    const GakFormat *format = value;
+    if (!format || format->kind != 2 || format->file_type != 4) {
+        gak_format_fail("ELF core auxiliary vector requires an ELF core image"); return 0;
+    }
+    GakElfNoteSelection note = {0};
+    if (!gak_elf_note_scan(value, -1, &note)) return 0;
+    if (note.auxv_count > 1) {
+        gak_format_fail("multiple ELF NT_AUXV notes"); return 0;
+    }
+    if (!note.auxv_count) {
+        if (selected >= 0 || tag) {
+            gak_format_fail("ELF core has no NT_AUXV note"); return 0;
+        }
+        return 1;
+    }
+    result->present = 1;
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start + note.auxv_offset;
+    uint64_t size = note.auxv_size;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    uint64_t stride = 2u * width;
+    int big = format->big_endian != 0;
+    if (size < stride || size % stride != 0) {
+        gak_format_fail("invalid ELF NT_AUXV length"); return 0;
+    }
+    if (size / stride > 100001u) {
+        gak_format_fail("ELF NT_AUXV entry limit exceeded"); return 0;
+    }
+    int terminated = 0;
+    for (uint64_t at = 0; at < size; at += stride) {
+        uint64_t entry_tag = gak_number(bytes, at, width, big);
+        uint64_t entry_value = gak_number(bytes, at + width, width, big);
+        if (!entry_tag) {
+            if (at + stride != size) {
+                gak_format_fail("ELF NT_AUXV has entries after terminator"); return 0;
+            }
+            terminated = 1;
+            break;
+        }
+        if (selected >= 0 && (uint64_t)selected == result->count) {
+            result->tag = entry_tag;
+            result->value = entry_value;
+            result->found = 1;
+        }
+        if (tag && !result->found && *tag == entry_tag) {
+            result->tag = entry_tag;
+            result->value = entry_value;
+            result->found = 1;
+        }
+        result->count++;
+    }
+    if (!terminated) {
+        gak_format_fail("ELF NT_AUXV has no terminator"); return 0;
+    }
+    if ((selected >= 0 || tag) && !result->found) {
+        gak_format_fail(tag ? "ELF core auxiliary vector tag not found" :
+                              "ELF core auxiliary vector index out of range"); return 0;
+    }
+    return 1;
+}
+
+int64_t gak_native_formats_core_auxv_count(const void *value) {
+    gak_formats_error = NULL;
+    GakCoreAuxvSelection result = {0};
+    if (!gak_core_auxv_scan(value, -1, NULL, &result)) return -1;
+    return (int64_t)result.count;
+}
+
+uint64_t gak_native_formats_core_auxv_number(const void *value, int64_t index,
+                                              int64_t part) {
+    gak_formats_error = NULL;
+    GakCoreAuxvSelection result = {0};
+    if (index < 0 || part < 0 || part > 1) {
+        gak_format_fail("ELF core auxiliary vector index out of range"); return 0;
+    }
+    if (!gak_core_auxv_scan(value, index, NULL, &result)) return 0;
+    return part == 0 ? result.tag : result.value;
+}
+
+uint64_t gak_native_formats_core_auxv_find(const void *value, uint64_t tag) {
+    gak_formats_error = NULL;
+    GakCoreAuxvSelection result = {0};
+    if (!gak_core_auxv_scan(value, -1, &tag, &result)) return 0;
+    return result.value;
 }
 
 uint64_t gak_native_formats_core_file_page_size(const void *value) {

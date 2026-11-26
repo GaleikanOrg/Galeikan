@@ -1,0 +1,38 @@
+# Compare executable code and heap-like mappings in an authorized process.
+# Run with: galeikan run examples/process_hybrid_triage.gak --allow-process <pid> -- <pid>
+# The instruction decoder supports x86/x86-64; use 64 only for a 64-bit x86 target.
+requires { process.inspect }
+
+import std.asm
+import std.binary
+import std.cli
+import std.process
+
+let pid: i64 = cli.int(0)
+let code: Regions = process.executable_regions(pid)
+let heaps: Regions = process.heap_candidates(pid)
+print "Executable mappings"
+print process.count(code)
+print "Heap candidates"
+print process.count(heaps)
+
+if process.count(code) > 0 {
+    let region: Region = process.at(code, 0)
+    let captured = if process.size(region) < 64 { process.size(region) } else { 64 }
+    if captured > 0 {
+        let sample: Source = process.snapshot_region(region, 0, captured)
+        print process.label(region)
+        print binary.sha256(sample)
+        print asm.text(asm.decode(sample, 0, 64))
+    }
+}
+
+if process.count(heaps) > 0 {
+    let region: Region = process.at(heaps, 0)
+    let captured = if process.size(region) < 4096 { process.size(region) } else { 4096 }
+    if captured > 0 {
+        let sample: Source = process.snapshot_region(region, 0, captured)
+        print process.label(region)
+        print binary.sha256(sample)
+    }
+}

@@ -111,8 +111,6 @@ def encode_result(value):
 def load_module(path, expected_sha256):
     global module_bytes
     cached = modules.get(path)
-    if cached is not None and expected_sha256 is None:
-        return cached[1]
     with open(path, "rb") as handle:
         source = handle.read(8 * 1024 * 1024 + 1)
     if len(source) > 8 * 1024 * 1024:

@@ -5043,12 +5043,33 @@ impl Codegen {
             self.uses_net = true;
             return Ok(Scalar::HttpResponse);
         }
-        if name == "status" && args.len() == 1 {
+        if (name == "status" || name == "header_count") && args.len() == 1 {
             if self.expr(&args[0], scope)? != Scalar::HttpResponse {
-                return Err("net.status expects HttpResponse".into());
+                return Err(format!("net.{name} expects HttpResponse"));
             }
-            self.code.push_str("    mov rax, QWORD PTR [rax+24]\n");
+            if name == "status" {
+                self.code.push_str("    mov rax, QWORD PTR [rax+24]\n");
+            } else {
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_net_response_header_count", self.arg0()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_file_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                self.uses_net = true;
+            }
             return Ok(Scalar::Int);
+        }
+        if (name == "header_name" || name == "header_value") && args.len() == 2 {
+            if self.expr(&args[0], scope)? != Scalar::HttpResponse {
+                return Err(format!("net.{name} expects HttpResponse"));
+            }
+            let response = self.reserve_slot()?;
+            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", response * 8).unwrap();
+            if self.expr(&args[1], scope)? != Scalar::Int {
+                return Err(format!("net.{name} index must be i64"));
+            }
+            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {}\n    call gak_native_net_response_header_field", self.arg0(), response * 8, self.arg1(), self.arg2(), if name == "header_name" { 0 } else { 1 }).unwrap();
+            self.process_checked_result();
+            self.uses_net = true;
+            return Ok(Scalar::Str);
         }
         if name == "body" && args.len() == 1 {
             if self.expr(&args[0], scope)? != Scalar::HttpResponse {
@@ -6106,19 +6127,39 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_note_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
-            ("core_file_count" | "core_file_page_size_u64", [report]) => {
+            ("core_file_count" | "core_file_page_size_u64" | "core_auxv_count", [report]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));
                 }
                 self.uses_formats = true;
-                let helper = if name == "core_file_count" {
-                    "gak_native_formats_core_file_count"
-                } else {
-                    "gak_native_formats_core_file_page_size"
+                let helper = match name {
+                    "core_file_count" => "gak_native_formats_core_file_count",
+                    "core_auxv_count" => "gak_native_formats_core_auxv_count",
+                    _ => "gak_native_formats_core_file_page_size",
                 };
                 let ready = self.label();
                 writeln!(self.code, "    mov {}, rax\n    call {helper}\n    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
-                return Ok(if name == "core_file_count" { Scalar::Int } else { Scalar::UInt });
+                return Ok(if matches!(name, "core_file_count" | "core_auxv_count") { Scalar::Int } else { Scalar::UInt });
+            }
+            ("core_auxv_tag_u64" | "core_auxv_value_u64" | "core_auxv_find_u64", [report, index]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                let lookup = name == "core_auxv_find_u64";
+                if self.expr(index, scope)? != if lookup { Scalar::UInt } else { Scalar::Int } {
+                    return Err(format!("formats.{name} index or tag has the wrong type"));
+                }
+                self.uses_formats = true;
+                let helper = if lookup { "gak_native_formats_core_auxv_find" } else { "gak_native_formats_core_auxv_number" };
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                if !lookup {
+                    writeln!(self.code, "    mov {}, {}", self.arg2(), if name == "core_auxv_tag_u64" { 0 } else { 1 }).unwrap();
+                }
+                let ready = self.label();
+                writeln!(self.code, "    call {helper}\n    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::UInt);
             }
             ("core_file_index_at_address", [report, address]) => {
                 if self.expr(report, scope)? != Scalar::Format {

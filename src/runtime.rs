@@ -6442,6 +6442,16 @@ impl Runtime {
             ("status", [Value::HttpResponse(response)]) => {
                 Ok(Value::Int(i64::from(response.status)))
             }
+            ("header_count", [Value::HttpResponse(response)]) => {
+                Ok(Value::Int(response.headers.len() as i64))
+            }
+            ("header_name" | "header_value", [Value::HttpResponse(response), index]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "HTTP header index out of range")?;
+                let (field, value) = response.headers.get(index)
+                    .ok_or("HTTP header index out of range")?;
+                Ok(Value::Str(if name == "header_name" { field } else { value }.clone()))
+            }
             ("body", [Value::HttpResponse(response)]) => Ok(Value::Source(response.body.clone())),
             ("headers", [Value::HttpResponse(response), name]) => {
                 let name = name.as_str()?;
@@ -7103,6 +7113,26 @@ impl Runtime {
                 report.core_files(source.bytes())?
                     .map_or(0, |table| table.entries.len() as i64),
             )),
+            ("core_auxv_count", [Value::Format(source, report)]) => Ok(Value::Int(
+                report.core_auxv(source.bytes())?.map_or(0, |entries| entries.len() as i64),
+            )),
+            ("core_auxv_tag_u64" | "core_auxv_value_u64", [Value::Format(source, report), index]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "ELF core auxiliary vector index out of range")?;
+                let entries = report.core_auxv(source.bytes())?
+                    .ok_or("ELF core has no NT_AUXV note")?;
+                let entry = entries.get(index)
+                    .ok_or("ELF core auxiliary vector index out of range")?;
+                Ok(Value::UInt(if name == "core_auxv_tag_u64" { entry.tag } else { entry.value }))
+            }
+            ("core_auxv_find_u64", [Value::Format(source, report), tag]) => {
+                let tag = tag.as_uint()?;
+                let entries = report.core_auxv(source.bytes())?
+                    .ok_or("ELF core has no NT_AUXV note")?;
+                let value = entries.iter().find(|entry| entry.tag == tag)
+                    .ok_or("ELF core auxiliary vector tag not found")?;
+                Ok(Value::UInt(value.value))
+            }
             ("core_file_page_size_u64", [Value::Format(source, report)]) => {
                 let table = report.core_files(source.bytes())?
                     .ok_or("ELF core has no NT_FILE note")?;
@@ -9661,6 +9691,9 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "note_size") => (&[Format, Int], Int),
         ("formats", "note_data") => (&[Format, Int], Source),
         ("formats", "core_file_count") => (&[Format], Int),
+        ("formats", "core_auxv_count") => (&[Format], Int),
+        ("formats", "core_auxv_tag_u64" | "core_auxv_value_u64") => (&[Format, Int], UInt),
+        ("formats", "core_auxv_find_u64") => (&[Format, UInt], UInt),
         ("formats", "core_file_page_size_u64") => (&[Format], UInt),
         ("formats", "core_file_index_at_address") => (&[Format, UInt], Int),
         ("formats", "core_file_start_u64" | "core_file_end_u64" | "core_file_offset_u64") => (&[Format, Int], UInt),
@@ -9831,6 +9864,8 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
             Type::HttpResponse,
         ),
         ("net", "status") => (&[Type::HttpResponse], Int),
+        ("net", "header_count") => (&[Type::HttpResponse], Int),
+        ("net", "header_name" | "header_value") => (&[Type::HttpResponse, Int], Str),
         ("net", "body") => (&[Type::HttpResponse], Source),
         ("net", "headers") => (
             &[Type::HttpResponse, Str],

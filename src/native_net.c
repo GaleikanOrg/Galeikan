@@ -734,6 +734,24 @@ GakNetSource *gak_native_net_response_payload(GakHttpResponse *response) {
     return payload;
 }
 
+int64_t gak_native_net_response_header_count(const GakHttpResponse *response) {
+    gak_file_error = NULL;
+    if (!response) {
+        gak_net_fail("invalid HttpResponse"); return -1;
+    }
+    return (int64_t)response->header_count;
+}
+
+uint8_t *gak_native_net_response_header_field(const GakHttpResponse *response,
+                                               int64_t index, int64_t part) {
+    gak_file_error = NULL;
+    if (!response || index < 0 || (uint64_t)index >= response->header_count ||
+        (part != 0 && part != 1)) {
+        gak_net_fail("HTTP header index out of range"); return NULL;
+    }
+    return part == 0 ? response->header_names[index] : response->header_values[index];
+}
+
 void gak_native_net_response_set_body(GakHttpResponse *response, void *source) {
     if (response) response->body_source = source;
 }

@@ -19,28 +19,42 @@ use std::path::PathBuf;
 
 fn usage() -> &'static str {
     concat!(
-        "Usage:\n",
-        "  galeikan check <source.gak|source.gaks> [--native]\n",
-        "  galeikan run <source.gak|source.gaks> [--engine ast|vm] [--case <output.json>] [permissions] [-- <script-args>...]\n",
-        "  galeikan build <source.gak|source.gaks>\n",
-        "  galeikan inspect <file.gakb>\n",
-        "  galeikan exec <file.gakb> [--case <output.json>] [permissions] [-- <script-args>...]\n",
-        "  galeikan compile <source.gak|source.gaks> [--emit-asm]\n",
-        "  galeikan call <source.gak|source.gaks|file.gakb> <function> [--engine ast|vm] [permissions] [-- <script-args>...]\n",
-        "  galeikan serve <source.gak|source.gaks|file.gakb> [--engine ast|vm] [permissions] [-- <script-args>...]\n",
-        "  galeikan lock <project-dir>\n",
-        "  galeikan verify-case <file.json>\n",
-        "  galeikan --help | --version\n",
+        "Galeikan ", env!("CARGO_PKG_VERSION"), "\n",
+        "A hybrid language for security research. .gak and .gaks use the same syntax.\n",
         "\n",
-        "Permissions:\n",
-        "  --allow-read <directory>       Allow file reads from this directory (repeatable)\n",
-        "  --allow-write <directory>      Allow new files in this directory (repeatable)\n",
-        "  --allow-connect <host:port>    Allow a network destination (repeatable)\n",
-        "  --allow-process <pid|self>     Allow process inspection (repeatable)\n",
-        "  --allow-python <executable>    Allow Python interop\n",
-        "  --allow-syscall               Allow unrestricted Linux x86-64 syscalls\n",
+        "Usage\n",
+        "  galeikan <command> <source-or-file> [options] [-- script-args...]\n",
         "\n",
-        "call reads one JSON request from stdin; serve exchanges JSON lines on stdin/stdout."
+        "Run code\n",
+        "  run <source>          Interpret a .gak or .gaks file\n",
+        "  build <source>        Create a portable .gakb bytecode bundle\n",
+        "  exec <bundle>         Run a .gakb bundle\n",
+        "  compile <source>      Build a native executable (--emit-asm for assembly)\n",
+        "\n",
+        "Inspect and integrate\n",
+        "  check <source>        Validate source (--native for native compatibility)\n",
+        "  inspect <bundle>      Show bundle information\n",
+        "  lock <project-dir>    Lock local project dependencies\n",
+        "  call <file> <name>    Call a function with one JSON request on stdin\n",
+        "  serve <file>          Exchange JSON-line function calls on stdin/stdout\n",
+        "  verify-case <file>   Verify a saved research case\n",
+        "\n",
+        "Run options\n",
+        "  --engine ast|vm               Select interpreter (default: ast for source)\n",
+        "  --case <output.json>         Save a research case\n",
+        "  --allow-read <dir>           Allow reads from a directory\n",
+        "  --allow-write <dir>          Allow writes to a directory\n",
+        "  --allow-connect <host:port>  Allow a network destination\n",
+        "  --allow-process <pid|self>   Allow process inspection\n",
+        "  --allow-python <exe>         Enable Python interoperability\n",
+        "  --allow-syscall              Allow Linux x86-64 syscalls\n",
+        "  Permissions can be repeated where applicable.\n",
+        "\n",
+        "Examples\n",
+        "  galeikan run examples/inspect_script.gaks --allow-read ./samples -- sample.bin\n",
+        "  galeikan check examples/inspect_script.gaks --native\n",
+        "\n",
+        "Use galeikan --version for the installed version."
     )
 }
 
@@ -87,6 +101,10 @@ fn serve(mut session: runtime::CallSession) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_cli_info(usage());
+        return;
+    }
     if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
         print_cli_info(usage());
         return;

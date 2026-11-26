@@ -1996,7 +1996,7 @@ fn native_http_request_matches_vm_response_and_header_access() {
     let endpoint = listener.local_addr().unwrap().to_string();
     let s = Sandbox::new();
     let script = s.write("http-request.gak", &format!(
-        "requires {{ net.connect }}\nfrom std.net import request, status, body, headers\nfrom std.binary import size, sha256\nlet reply: HttpResponse = request(\"POST\", \"http://{endpoint}/submit\", [\"X-Trace: test\"], \"PING\", 4, 2000)\nprint reply\nprint status(reply)\nprint headers(reply, \"X-Trace\")\nprint size(body(reply))\nprint sha256(body(reply))\nimpact reply\n"
+        "requires {{ net.connect }}\nfrom std.net import request, status, body, headers, header_count, header_name, header_value\nfrom std.binary import size, sha256\nfrom std.iter import range\nlet reply: HttpResponse = request(\"POST\", \"http://{endpoint}/submit\", [\"X-Trace: test\"], \"PING\", 4, 2000)\nprint reply\nprint status(reply)\nprint headers(reply, \"X-Trace\")\nprint header_count(reply)\nfor index in range(header_count(reply)) {{\n    print header_name(reply, index)\n    print header_value(reply, index)\n}}\nprint size(body(reply))\nprint sha256(body(reply))\nimpact reply\n"
     ));
     let built = s.compile(&script);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
@@ -2810,7 +2810,7 @@ fn native_python_rechecks_cached_module_after_file_changes() {
         return;
     }
     let s = Sandbox::new();
-    s.write(
+    let helper = s.write(
         "helper.py",
         "def number():\n    return 7\n\ndef mutate():\n    with open(__file__, 'ab') as handle:\n        handle.write(b'# changed\\n')\n",
     );
@@ -2825,16 +2825,20 @@ fn native_python_rechecks_cached_module_after_file_changes() {
         String::from_utf8_lossy(&built.stderr)
     );
     let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
-    let result = Command::new(&executable)
-        .args(["--allow-python", python_command()])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(result.stdout, b"7\ntrue\n");
+    let original = fs::read(&helper).unwrap();
+    for engine in ["ast", "vm", "native"] {
+        fs::write(&helper, &original).unwrap();
+        let result = if engine == "native" {
+            Command::new(&executable)
+                .args(["--allow-python", python_command()]).output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run").arg(&script).args(["--engine", engine, "--allow-python", python_command()])
+                .output().unwrap()
+        };
+        assert!(result.status.success(), "{engine}: {}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout, b"7\ntrue\n", "{engine}");
+    }
 }
 
 #[test]
@@ -7552,6 +7556,65 @@ fn elf_core_file_mappings_match_ast_vm_and_native() {
             assert_eq!(vm.stdout, expected.as_bytes(), "{name}");
         }
         if let Some(expected) = error {
+            assert!(String::from_utf8_lossy(&vm.stderr).contains(expected), "{name}");
+            assert_eq!(native.stderr, vm.stderr, "{name}");
+        }
+    }
+}
+
+#[test]
+fn elf_core_auxv_matches_ast_vm_and_native() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let mut descriptor = Vec::new();
+    for word in [3_u64, 0x400040, 6, 4096, 0, 0] {
+        descriptor.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut note = Vec::new();
+    note.extend_from_slice(&5_u32.to_le_bytes());
+    note.extend_from_slice(&(descriptor.len() as u32).to_le_bytes());
+    note.extend_from_slice(&6_u32.to_le_bytes());
+    note.extend_from_slice(b"CORE\0\0\0\0");
+    note.extend_from_slice(&descriptor);
+    let mut bytes = vec![0_u8; 0x200];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4..7].copy_from_slice(&[2, 1, 1]);
+    bytes[16..18].copy_from_slice(&4_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[64..68].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[72..80].copy_from_slice(&0x100_u64.to_le_bytes());
+    bytes[96..104].copy_from_slice(&(note.len() as u64).to_le_bytes());
+    bytes[104..112].copy_from_slice(&(note.len() as u64).to_le_bytes());
+    bytes[0x100..0x100 + note.len()].copy_from_slice(&note);
+    let file = s.0.join("core.elf");
+    let script = s.write("core-auxv.gak", "requires { file.read }\nimport std.binary\nimport std.formats\nlet report = formats.probe(binary.analyze(\"core.elf\", 4096))\nprint formats.core_auxv_count(report)\nprint formats.core_auxv_tag_u64(report, 0)\nprint formats.core_auxv_value_u64(report, 0)\nprint formats.core_auxv_find_u64(report, 6u64)\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (name, variant, expected_output, expected_error) in [
+        ("valid", bytes.clone(), Some("2\n3\n4194368\n4096\n"), None),
+        ("missing terminator", { let mut v = bytes.clone(); v[0x134..0x13c].copy_from_slice(&1_u64.to_le_bytes()); v }, None, Some("ELF NT_AUXV has no terminator")),
+        ("duplicate note", { let mut v = bytes.clone(); v[96..104].copy_from_slice(&((note.len() * 2) as u64).to_le_bytes()); v[104..112].copy_from_slice(&((note.len() * 2) as u64).to_le_bytes()); v[0x100 + note.len()..0x100 + note.len() * 2].copy_from_slice(&note); v }, None, Some("multiple ELF NT_AUXV notes")),
+        ("non-core", { let mut v = bytes.clone(); v[16..18].copy_from_slice(&2_u16.to_le_bytes()); v }, None, Some("ELF core auxiliary vector requires an ELF core image")),
+    ] {
+        fs::write(&file, variant).unwrap();
+        let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script).args(["--engine", engine, "--allow-read"])
+            .arg(&s.0).output().unwrap();
+        let ast = run("ast");
+        let vm = run("vm");
+        let native = Command::new(&executable).arg("--allow-read").arg(&s.0).output().unwrap();
+        assert_eq!(ast.status.success(), vm.status.success(), "{name}");
+        assert_eq!(native.status.success(), vm.status.success(), "{name}");
+        assert_eq!(ast.stdout, vm.stdout, "{name}");
+        assert_eq!(native.stdout, vm.stdout, "{name}");
+        if let Some(expected) = expected_output { assert_eq!(vm.stdout, expected.as_bytes(), "{name}"); }
+        if let Some(expected) = expected_error {
             assert!(String::from_utf8_lossy(&vm.stderr).contains(expected), "{name}");
             assert_eq!(native.stderr, vm.stderr, "{name}");
         }

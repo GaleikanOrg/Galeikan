@@ -1,0 +1,18 @@
+# Inspect the Linux auxiliary vector recorded in an ELF core dump.
+# Run with: galeikan run examples/elf_core_auxv.gak --allow-read <directory> -- <core-file>
+requires { file.read }
+
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 536870912))
+let total = formats.core_auxv_count(report)
+let shown = if total < 64 { total } else { 64 }
+print "ELF core auxiliary vector"
+print total
+for index in iter.range(shown) {
+    print formats.core_auxv_tag_u64(report, index)
+    print formats.core_auxv_value_u64(report, index)
+}

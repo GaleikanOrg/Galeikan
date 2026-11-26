@@ -335,6 +335,12 @@ pub struct CoreFileTable {
 }
 
 #[derive(Clone)]
+pub struct CoreAuxvEntry {
+    pub tag: u64,
+    pub value: u64,
+}
+
+#[derive(Clone)]
 pub struct FormatReport {
     pub name: &'static str,
     pub byte_order: &'static str,
@@ -359,6 +365,7 @@ pub struct FormatReport {
     elf_note_segments: Vec<(u64, u64)>,
     elf_notes: Arc<OnceLock<Result<Vec<ElfNoteInfo>, String>>>,
     elf_core_files: Arc<OnceLock<Result<Option<CoreFileTable>, String>>>,
+    elf_core_auxv: Arc<OnceLock<Result<Option<Vec<CoreAuxvEntry>>, String>>>,
     elf_file_type: u16,
     elf_section_types: Vec<u32>,
     elf_dynsym_sections: Vec<(usize, usize, usize)>,
@@ -781,6 +788,59 @@ impl FormatReport {
         }
         Ok(found)
     }
+
+    pub fn core_auxv(&self, bytes: &[u8]) -> Result<Option<&[CoreAuxvEntry]>, String> {
+        if self.kind() != "elf" || self.elf_file_type != 4 {
+            return Err("ELF core auxiliary vector requires an ELF core image".into());
+        }
+        self.elf_core_auxv
+            .get_or_init(|| self.parse_core_auxv(bytes))
+            .as_ref()
+            .map(|entries| entries.as_deref())
+            .map_err(Clone::clone)
+    }
+
+    fn parse_core_auxv(&self, bytes: &[u8]) -> Result<Option<Vec<CoreAuxvEntry>>, String> {
+        let mut found = None;
+        let width = if self.bits() == 32 { 4 } else { 8 };
+        let big = self.byte_order == "big-endian";
+        for note in self.notes(bytes)? {
+            if note.name != "CORE" || note.kind != 6 {
+                continue;
+            }
+            if found.is_some() {
+                return Err("multiple ELF NT_AUXV notes".into());
+            }
+            let data = span(bytes, note.offset, note.size)?;
+            let stride = width * 2;
+            if data.len() < stride || data.len() % stride != 0 {
+                return Err("invalid ELF NT_AUXV length".into());
+            }
+            if data.len() / stride > 100_001 {
+                return Err("ELF NT_AUXV entry limit exceeded".into());
+            }
+            let mut entries = Vec::new();
+            let mut terminated = false;
+            for at in (0..data.len()).step_by(stride) {
+                let tag = number(data, at, width, big)?;
+                let value = number(data, at + width, width, big)?;
+                if tag == 0 {
+                    if at + stride != data.len() {
+                        return Err("ELF NT_AUXV has entries after terminator".into());
+                    }
+                    terminated = true;
+                    break;
+                }
+                entries.push(CoreAuxvEntry { tag, value });
+            }
+            if !terminated {
+                return Err("ELF NT_AUXV has no terminator".into());
+            }
+            found = Some(entries);
+        }
+        Ok(found)
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.name.starts_with("PE") {
             "pe"
@@ -4477,6 +4537,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_note_segments: Vec::new(),
         elf_notes: Arc::new(OnceLock::new()),
         elf_core_files: Arc::new(OnceLock::new()),
+        elf_core_auxv: Arc::new(OnceLock::new()),
         elf_file_type: 0,
         elf_section_types: Vec::new(),
         elf_dynsym_sections: Vec::new(),
@@ -4920,6 +4981,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_note_segments,
         elf_notes: Arc::new(OnceLock::new()),
         elf_core_files: Arc::new(OnceLock::new()),
+        elf_core_auxv: Arc::new(OnceLock::new()),
         elf_file_type,
         elf_section_types,
         elf_dynsym_sections,
