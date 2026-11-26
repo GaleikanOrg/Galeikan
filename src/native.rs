@@ -6106,6 +6106,63 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_note_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
+            ("core_file_count" | "core_file_page_size_u64", [report]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                self.uses_formats = true;
+                let helper = if name == "core_file_count" {
+                    "gak_native_formats_core_file_count"
+                } else {
+                    "gak_native_formats_core_file_page_size"
+                };
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, rax\n    call {helper}\n    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
+                return Ok(if name == "core_file_count" { Scalar::Int } else { Scalar::UInt });
+            }
+            ("core_file_index_at_address", [report, address]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.core_file_index_at_address expects Format".into());
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(address, scope)? != Scalar::UInt {
+                    return Err("formats.core_file_index_at_address address must be u64".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_formats_core_file_index_at_address\n    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                return Ok(Scalar::Int);
+            }
+            ("core_file_start_u64" | "core_file_end_u64" | "core_file_offset_u64" | "core_file_path", [report, index]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                self.uses_formats = true;
+                let helper = if name == "core_file_path" {
+                    "gak_native_formats_core_file_path"
+                } else {
+                    "gak_native_formats_core_file_number"
+                };
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                if name != "core_file_path" {
+                    let part = match name {
+                        "core_file_start_u64" => 0,
+                        "core_file_end_u64" => 1,
+                        _ => 2,
+                    };
+                    writeln!(self.code, "    mov {}, {part}", self.arg2()).unwrap();
+                }
+                writeln!(self.code, "    call {helper}").unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if name == "core_file_path" { Scalar::Str } else { Scalar::UInt });
+            }
             ("note_name" | "note_type_u64" | "note_offset_u64" | "note_size" | "note_data", [report, index]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err(format!("formats.{name} expects Format"));

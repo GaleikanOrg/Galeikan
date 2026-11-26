@@ -839,6 +839,9 @@ typedef struct {
     uint64_t kind;
     uint64_t offset;
     uint64_t size;
+    uint64_t core_count;
+    uint64_t core_offset;
+    uint64_t core_size;
 } GakElfNoteSelection;
 
 static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
@@ -874,6 +877,13 @@ static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
         uint64_t padded_data = (data_size + 3u) & ~(uint64_t)3u;
         if (padded_data > size - cursor) {
             gak_format_fail("truncated ELF note data"); return 0;
+        }
+        if (kind == 0x46494c45u &&
+            ((name_size == 5 && memcmp(name, "CORE\0", 5) == 0) ||
+             (name_size == 4 && memcmp(name, "CORE", 4) == 0))) {
+            result->core_count++;
+            result->core_offset = offset + cursor;
+            result->core_size = data_size;
         }
         if (selected >= 0 && (uint64_t)selected == result->count) {
             result->name = name;
@@ -992,6 +1002,170 @@ void *gak_native_formats_note_data(const void *value, int64_t index) {
         return NULL;
     }
     return gak_format_range(value, result.offset, result.offset + result.size, 0, 0);
+}
+
+typedef struct {
+    uint64_t count;
+    uint64_t page_size;
+    uint64_t start;
+    uint64_t end;
+    uint64_t file_offset;
+    const uint8_t *path;
+    uint64_t path_size;
+    int present;
+    int64_t lookup_index;
+} GakCoreFileSelection;
+
+static int gak_core_file_scan(const void *value, int64_t selected,
+                              const uint64_t *address,
+                              GakCoreFileSelection *result) {
+    const GakFormat *format = value;
+    if (!format || format->kind != 2 || format->file_type != 4) {
+        gak_format_fail("ELF core file mappings require an ELF core image"); return 0;
+    }
+    GakElfNoteSelection note = {0};
+    if (!gak_elf_note_scan(value, -1, &note)) return 0;
+    if (note.core_count > 1) {
+        gak_format_fail("multiple ELF NT_FILE notes"); return 0;
+    }
+    if (!note.core_count) {
+        if (selected >= 0) {
+            gak_format_fail("ELF core has no NT_FILE note"); return 0;
+        }
+        return 1;
+    }
+    result->present = 1;
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start + note.core_offset;
+    uint64_t size = note.core_size;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    int big = format->big_endian != 0;
+    if (size < 2u * width) {
+        gak_format_fail("truncated ELF NT_FILE header"); return 0;
+    }
+    uint64_t count = gak_number(bytes, 0, width, big);
+    if (count > 100000u) {
+        gak_format_fail("ELF NT_FILE mapping limit exceeded"); return 0;
+    }
+    uint64_t page_size = gak_number(bytes, width, width, big);
+    if (!page_size) {
+        gak_format_fail("ELF NT_FILE page size is zero"); return 0;
+    }
+    uint64_t names_at = (2u + count * 3u) * width;
+    if (names_at > size) {
+        gak_format_fail("truncated ELF NT_FILE mappings"); return 0;
+    }
+    result->count = count;
+    result->page_size = page_size;
+    result->lookup_index = -1;
+    uint64_t path_at = names_at;
+    for (uint64_t index = 0; index < count; index++) {
+        uint64_t at = (2u + 3u * index) * width;
+        uint64_t start = gak_number(bytes, at, width, big);
+        uint64_t end = gak_number(bytes, at + width, width, big);
+        uint64_t pages = gak_number(bytes, at + 2u * width, width, big);
+        if (start >= end) {
+            gak_format_fail("invalid ELF NT_FILE mapping range"); return 0;
+        }
+        if (pages > UINT64_MAX / page_size) {
+            gak_format_fail("ELF NT_FILE file offset overflow"); return 0;
+        }
+        const uint8_t *path = bytes + path_at;
+        const uint8_t *terminator = memchr(path, 0, (size_t)(size - path_at));
+        if (!terminator) {
+            gak_format_fail("unterminated ELF NT_FILE path"); return 0;
+        }
+        uint64_t path_size = (uint64_t)(terminator - path);
+        path_at += path_size + 1u;
+        if (selected >= 0 && (uint64_t)selected == index) {
+            result->start = start;
+            result->end = end;
+            result->file_offset = pages * page_size;
+            result->path = path;
+            result->path_size = path_size;
+        }
+        if (address && result->lookup_index < 0 &&
+            start <= *address && *address < end) {
+            result->lookup_index = (int64_t)index;
+        }
+    }
+    if (path_at != size) {
+        gak_format_fail("ELF NT_FILE has trailing bytes"); return 0;
+    }
+    if (selected >= 0 && (uint64_t)selected >= count) {
+        gak_format_fail("ELF core file mapping index out of range"); return 0;
+    }
+    return 1;
+}
+
+int64_t gak_native_formats_core_file_count(const void *value) {
+    gak_formats_error = NULL;
+    GakCoreFileSelection result = {0};
+    if (!gak_core_file_scan(value, -1, NULL, &result)) return -1;
+    return (int64_t)result.count;
+}
+
+uint64_t gak_native_formats_core_file_page_size(const void *value) {
+    gak_formats_error = NULL;
+    GakCoreFileSelection result = {0};
+    if (!gak_core_file_scan(value, -1, NULL, &result)) return 0;
+    if (!result.present) {
+        gak_format_fail("ELF core has no NT_FILE note"); return 0;
+    }
+    return result.page_size;
+}
+
+int64_t gak_native_formats_core_file_index_at_address(const void *value,
+                                                       uint64_t address) {
+    gak_formats_error = NULL;
+    GakCoreFileSelection result = {0};
+    if (!gak_core_file_scan(value, -1, &address, &result)) return -1;
+    if (!result.present) {
+        gak_format_fail("ELF core has no NT_FILE note"); return -1;
+    }
+    if (result.lookup_index < 0) {
+        gak_format_fail("ELF core address has no file mapping"); return -1;
+    }
+    return result.lookup_index;
+}
+
+uint64_t gak_native_formats_core_file_number(const void *value, int64_t index,
+                                              int64_t part) {
+    gak_formats_error = NULL;
+    GakCoreFileSelection result = {0};
+    if (index < 0 || part < 0 || part > 2 ||
+        !gak_core_file_scan(value, index, NULL, &result)) {
+        if (!gak_formats_error) gak_format_fail("ELF core file mapping index out of range");
+        return 0;
+    }
+    return part == 0 ? result.start : part == 1 ? result.end : result.file_offset;
+}
+
+void *gak_native_formats_core_file_path(const void *value, int64_t index) {
+    gak_formats_error = NULL;
+    GakCoreFileSelection result = {0};
+    if (index < 0 || !gak_core_file_scan(value, index, NULL, &result)) {
+        if (!gak_formats_error) gak_format_fail("ELF core file mapping index out of range");
+        return NULL;
+    }
+    int printable = 1;
+    for (uint64_t at = 0; at < result.path_size; at++) {
+        if (result.path[at] < 0x20 || result.path[at] > 0x7e) {
+            printable = 0; break;
+        }
+    }
+    if (printable) return gak_format_box((const char *)result.path, (size_t)result.path_size);
+    static const char digits[] = "0123456789abcdef";
+    char *hex = malloc((size_t)(4 + result.path_size * 2));
+    if (!hex) { gak_format_fail("native allocation failed"); return NULL; }
+    memcpy(hex, "hex:", 4);
+    for (uint64_t at = 0; at < result.path_size; at++) {
+        hex[4 + at * 2] = digits[result.path[at] >> 4];
+        hex[5 + at * 2] = digits[result.path[at] & 15];
+    }
+    void *box = gak_format_box(hex, (size_t)(4 + result.path_size * 2));
+    free(hex);
+    return box;
 }
 
 void *gak_native_formats_summary(const void *value) {

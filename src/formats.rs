@@ -321,6 +321,20 @@ pub struct ElfNoteInfo {
 }
 
 #[derive(Clone)]
+pub struct CoreFileInfo {
+    pub start: u64,
+    pub end: u64,
+    pub file_offset: u64,
+    pub path: String,
+}
+
+#[derive(Clone)]
+pub struct CoreFileTable {
+    pub page_size: u64,
+    pub entries: Vec<CoreFileInfo>,
+}
+
+#[derive(Clone)]
 pub struct FormatReport {
     pub name: &'static str,
     pub byte_order: &'static str,
@@ -344,6 +358,7 @@ pub struct FormatReport {
     elf_dynamic: Option<(usize, u64)>,
     elf_note_segments: Vec<(u64, u64)>,
     elf_notes: Arc<OnceLock<Result<Vec<ElfNoteInfo>, String>>>,
+    elf_core_files: Arc<OnceLock<Result<Option<CoreFileTable>, String>>>,
     elf_file_type: u16,
     elf_section_types: Vec<u32>,
     elf_dynsym_sections: Vec<(usize, usize, usize)>,
@@ -689,6 +704,82 @@ impl FormatReport {
             }
         }
         Ok(notes)
+    }
+
+    pub fn core_files(&self, bytes: &[u8]) -> Result<Option<&CoreFileTable>, String> {
+        if self.kind() != "elf" || self.elf_file_type != 4 {
+            return Err("ELF core file mappings require an ELF core image".into());
+        }
+        self.elf_core_files
+            .get_or_init(|| self.parse_core_files(bytes))
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(Clone::clone)
+    }
+
+    fn parse_core_files(&self, bytes: &[u8]) -> Result<Option<CoreFileTable>, String> {
+        let mut found = None;
+        for note in self.notes(bytes)? {
+            if note.name != "CORE" || note.kind != 0x4649_4c45 {
+                continue;
+            }
+            if found.is_some() {
+                return Err("multiple ELF NT_FILE notes".into());
+            }
+            let data = span(bytes, note.offset, note.size)?;
+            let width = if self.bits() == 32 { 4 } else { 8 };
+            let big = self.byte_order == "big-endian";
+            if data.len() < 2 * width {
+                return Err("truncated ELF NT_FILE header".into());
+            }
+            let count = number(data, 0, width, big)?;
+            if count > 100_000 {
+                return Err("ELF NT_FILE mapping limit exceeded".into());
+            }
+            let count = count as usize;
+            let page_size = number(data, width, width, big)?;
+            if page_size == 0 {
+                return Err("ELF NT_FILE page size is zero".into());
+            }
+            let names_at = count
+                .checked_mul(3 * width)
+                .and_then(|size| size.checked_add(2 * width))
+                .ok_or("ELF NT_FILE range overflow")?;
+            if names_at > data.len() {
+                return Err("truncated ELF NT_FILE mappings".into());
+            }
+            let mut entries = Vec::with_capacity(count);
+            let mut path_at = names_at;
+            for index in 0..count {
+                let at = (2 + 3 * index) * width;
+                let start = number(data, at, width, big)?;
+                let end = number(data, at + width, width, big)?;
+                if start >= end {
+                    return Err("invalid ELF NT_FILE mapping range".into());
+                }
+                let pages = number(data, at + 2 * width, width, big)?;
+                let file_offset = pages
+                    .checked_mul(page_size)
+                    .ok_or("ELF NT_FILE file offset overflow")?;
+                let terminator = data[path_at..]
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or("unterminated ELF NT_FILE path")?;
+                let raw = &data[path_at..path_at + terminator];
+                let path = if raw.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+                    String::from_utf8(raw.to_vec()).unwrap()
+                } else {
+                    format!("hex:{}", raw.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                };
+                path_at += terminator + 1;
+                entries.push(CoreFileInfo { start, end, file_offset, path });
+            }
+            if path_at != data.len() {
+                return Err("ELF NT_FILE has trailing bytes".into());
+            }
+            found = Some(CoreFileTable { page_size, entries });
+        }
+        Ok(found)
     }
     pub fn kind(&self) -> &'static str {
         if self.name.starts_with("PE") {
@@ -4385,6 +4476,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_dynamic: None,
         elf_note_segments: Vec::new(),
         elf_notes: Arc::new(OnceLock::new()),
+        elf_core_files: Arc::new(OnceLock::new()),
         elf_file_type: 0,
         elf_section_types: Vec::new(),
         elf_dynsym_sections: Vec::new(),
@@ -4827,6 +4919,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_dynamic,
         elf_note_segments,
         elf_notes: Arc::new(OnceLock::new()),
+        elf_core_files: Arc::new(OnceLock::new()),
         elf_file_type,
         elf_section_types,
         elf_dynsym_sections,

@@ -7434,6 +7434,131 @@ fn elf_notes_match_ast_vm_and_native() {
 }
 
 #[test]
+fn elf_core_file_mappings_match_ast_vm_and_native() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let mut descriptor = Vec::new();
+    for word in [2_u64, 4096, 0x400000, 0x402000, 0, 0x700000, 0x701000, 3] {
+        descriptor.extend_from_slice(&word.to_le_bytes());
+    }
+    descriptor.extend_from_slice(b"/usr/bin/sample\0/lib/libc.so\0");
+    let mut note = Vec::new();
+    note.extend_from_slice(&5_u32.to_le_bytes());
+    note.extend_from_slice(&(descriptor.len() as u32).to_le_bytes());
+    note.extend_from_slice(&0x46494c45_u32.to_le_bytes());
+    note.extend_from_slice(b"CORE\0\0\0\0");
+    note.extend_from_slice(&descriptor);
+    while note.len() % 4 != 0 { note.push(0); }
+    let mut bytes = vec![0_u8; 0x300];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4..7].copy_from_slice(&[2, 1, 1]);
+    bytes[16..18].copy_from_slice(&4_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[64..68].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[72..80].copy_from_slice(&0x100_u64.to_le_bytes());
+    bytes[96..104].copy_from_slice(&(note.len() as u64).to_le_bytes());
+    bytes[104..112].copy_from_slice(&(note.len() as u64).to_le_bytes());
+    bytes[0x100..0x100 + note.len()].copy_from_slice(&note);
+    let file = s.0.join("core.elf");
+    let script = s.write(
+        "core-files.gak",
+        "requires { file.read }\nimport std.binary\nimport std.formats\nlet report = formats.probe(binary.analyze(\"core.elf\", 4096))\nprint formats.note_count(report)\nprint formats.core_file_count(report)\nprint formats.core_file_page_size_u64(report)\nprint formats.core_file_start_u64(report, 0)\nprint formats.core_file_end_u64(report, 0)\nprint formats.core_file_offset_u64(report, 1)\nprint formats.core_file_path(report, 1)\nprint formats.core_file_index_at_address(report, 0x700123u64)\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (name, variant, output, error) in [
+        ("valid core", bytes.clone(), Some("1\n2\n4096\n4194304\n4202496\n12288\n/lib/libc.so\n1\n"), None),
+        ("big-endian ELF32 core", {
+            let mut d = Vec::new();
+            for word in [2_u32, 4096, 0x400000, 0x402000, 0, 0x700000, 0x701000, 3] {
+                d.extend_from_slice(&word.to_be_bytes());
+            }
+            d.extend_from_slice(b"/usr/bin/sample\0/lib/libc.so\0");
+            let mut n = Vec::new();
+            n.extend_from_slice(&5_u32.to_be_bytes());
+            n.extend_from_slice(&(d.len() as u32).to_be_bytes());
+            n.extend_from_slice(&0x46494c45_u32.to_be_bytes());
+            n.extend_from_slice(b"CORE\0\0\0\0");
+            n.extend_from_slice(&d);
+            while n.len() % 4 != 0 { n.push(0); }
+            let mut v = vec![0_u8; 0x300];
+            v[..4].copy_from_slice(b"\x7fELF");
+            v[4..7].copy_from_slice(&[1, 2, 1]);
+            v[16..18].copy_from_slice(&4_u16.to_be_bytes());
+            v[18..20].copy_from_slice(&3_u16.to_be_bytes());
+            v[20..24].copy_from_slice(&1_u32.to_be_bytes());
+            v[28..32].copy_from_slice(&52_u32.to_be_bytes());
+            v[40..42].copy_from_slice(&52_u16.to_be_bytes());
+            v[42..44].copy_from_slice(&32_u16.to_be_bytes());
+            v[44..46].copy_from_slice(&1_u16.to_be_bytes());
+            v[52..56].copy_from_slice(&4_u32.to_be_bytes());
+            v[56..60].copy_from_slice(&0x100_u32.to_be_bytes());
+            v[68..72].copy_from_slice(&(n.len() as u32).to_be_bytes());
+            v[72..76].copy_from_slice(&(n.len() as u32).to_be_bytes());
+            v[0x100..0x100 + n.len()].copy_from_slice(&n);
+            v
+        }, Some("1\n2\n4096\n4194304\n4202496\n12288\n/lib/libc.so\n1\n"), None),
+        ("missing NT_FILE", {
+            let mut v = bytes.clone();
+            v[0x108..0x10c].copy_from_slice(&3_u32.to_le_bytes());
+            v
+        }, None, Some("ELF core has no NT_FILE note")),
+        ("unterminated path", {
+            let mut v = bytes.clone();
+            let last = 0x114 + descriptor.len() - 1;
+            v[last] = b'X';
+            v
+        }, None, Some("unterminated ELF NT_FILE path")),
+        ("zero page size", {
+            let mut v = bytes.clone();
+            v[0x11c..0x124].fill(0);
+            v
+        }, None, Some("ELF NT_FILE page size is zero")),
+        ("file offset overflow", {
+            let mut v = bytes.clone();
+            v[0x11c..0x124].copy_from_slice(&u64::MAX.to_le_bytes());
+            v
+        }, None, Some("ELF NT_FILE file offset overflow")),
+        ("address outside mappings", {
+            let mut v = bytes.clone();
+            v[0x144..0x14c].copy_from_slice(&0x700100_u64.to_le_bytes());
+            v
+        }, None, Some("ELF core address has no file mapping")),
+        ("non-core ELF", {
+            let mut v = bytes.clone();
+            v[16..18].copy_from_slice(&2_u16.to_le_bytes());
+            v
+        }, None, Some("ELF core file mappings require an ELF core image")),
+    ] {
+        fs::write(&file, variant).unwrap();
+        let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script).args(["--engine", engine, "--allow-read"])
+            .arg(&s.0).output().unwrap();
+        let ast = run("ast");
+        let vm = run("vm");
+        let native = Command::new(&executable)
+            .arg("--allow-read").arg(&s.0).output().unwrap();
+        assert_eq!(ast.status.success(), vm.status.success(), "{name}");
+        assert_eq!(native.status.success(), vm.status.success(), "{name}");
+        assert_eq!(ast.stdout, vm.stdout, "{name}");
+        assert_eq!(native.stdout, vm.stdout, "{name}");
+        if let Some(expected) = output {
+            assert_eq!(vm.stdout, expected.as_bytes(), "{name}");
+        }
+        if let Some(expected) = error {
+            assert!(String::from_utf8_lossy(&vm.stderr).contains(expected), "{name}");
+            assert_eq!(native.stderr, vm.stderr, "{name}");
+        }
+    }
+}
+
+#[test]
 fn native_elf_relocations_match_vm_from_sections_and_dynamic_tables() {
     if !gcc_available() {
         return;

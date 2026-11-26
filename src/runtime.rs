@@ -7099,6 +7099,42 @@ impl Runtime {
                 i64::try_from(report.notes(source.bytes())?.len())
                     .map_err(|_| "ELF note count outside i64 range")?,
             )),
+            ("core_file_count", [Value::Format(source, report)]) => Ok(Value::Int(
+                report.core_files(source.bytes())?
+                    .map_or(0, |table| table.entries.len() as i64),
+            )),
+            ("core_file_page_size_u64", [Value::Format(source, report)]) => {
+                let table = report.core_files(source.bytes())?
+                    .ok_or("ELF core has no NT_FILE note")?;
+                Ok(Value::UInt(table.page_size))
+            }
+            ("core_file_index_at_address", [Value::Format(source, report), address]) => {
+                let address = address.as_uint()?;
+                let table = report.core_files(source.bytes())?
+                    .ok_or("ELF core has no NT_FILE note")?;
+                let index = table.entries.iter().position(|entry| {
+                    entry.start <= address && address < entry.end
+                }).ok_or("ELF core address has no file mapping")?;
+                Ok(Value::Int(index as i64))
+            }
+            (
+                "core_file_start_u64" | "core_file_end_u64" | "core_file_offset_u64"
+                | "core_file_path",
+                [Value::Format(source, report), index],
+            ) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "ELF core file mapping index out of range")?;
+                let table = report.core_files(source.bytes())?
+                    .ok_or("ELF core has no NT_FILE note")?;
+                let entry = table.entries.get(index)
+                    .ok_or("ELF core file mapping index out of range")?;
+                Ok(match name {
+                    "core_file_start_u64" => Value::UInt(entry.start),
+                    "core_file_end_u64" => Value::UInt(entry.end),
+                    "core_file_offset_u64" => Value::UInt(entry.file_offset),
+                    _ => Value::Str(entry.path.clone()),
+                })
+            }
             (
                 "note_name" | "note_type_u64" | "note_offset_u64" | "note_size" | "note_data",
                 [Value::Format(source, report), index],
@@ -9624,6 +9660,11 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "note_type_u64" | "note_offset_u64") => (&[Format, Int], UInt),
         ("formats", "note_size") => (&[Format, Int], Int),
         ("formats", "note_data") => (&[Format, Int], Source),
+        ("formats", "core_file_count") => (&[Format], Int),
+        ("formats", "core_file_page_size_u64") => (&[Format], UInt),
+        ("formats", "core_file_index_at_address") => (&[Format, UInt], Int),
+        ("formats", "core_file_start_u64" | "core_file_end_u64" | "core_file_offset_u64") => (&[Format, Int], UInt),
+        ("formats", "core_file_path") => (&[Format, Int], Str),
         ("formats", "bits") => (&[Format], Int),
         ("formats", "signal") => (&[Format, Str], Str),
         ("formats", "count" | "load_count") => (&[Format], Int),

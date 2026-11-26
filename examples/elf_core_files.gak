@@ -1,0 +1,24 @@
+# List file-backed mappings recorded in a Linux ELF core dump.
+# Run with: galeikan run examples/elf_core_files.gak --allow-read <directory> -- <core-file>
+requires { file.read }
+
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 536870912))
+let total = formats.core_file_count(report)
+let shown = if total < 64 { total } else { 64 }
+print "ELF core file mappings"
+print total
+if total > 0 {
+    print "Page size"
+    print formats.core_file_page_size_u64(report)
+    for index in iter.range(shown) {
+        print formats.core_file_start_u64(report, index)
+        print formats.core_file_end_u64(report, index)
+        print formats.core_file_offset_u64(report, index)
+        print formats.core_file_path(report, index)
+    }
+}
