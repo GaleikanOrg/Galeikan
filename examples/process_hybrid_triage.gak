@@ -23,7 +23,7 @@ if process.count(code) > 0 {
         let sample: Source = process.snapshot_region(region, 0, captured)
         print process.label(region)
         print binary.sha256(sample)
-        print asm.text(asm.decode(sample, 0, 64))
+        print asm.text(asm.decode_u64(sample, 0, process.start_u64(region), 64))
     }
 }
 
