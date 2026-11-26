@@ -6097,6 +6097,51 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_resource_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
+            ("note_count", [report]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err("formats.note_count expects Format".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_note_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
+                return Ok(Scalar::Int);
+            }
+            ("note_name" | "note_type_u64" | "note_offset_u64" | "note_size" | "note_data", [report, index]) => {
+                if self.expr(report, scope)? != Scalar::Format {
+                    return Err(format!("formats.{name} expects Format"));
+                }
+                let report_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", report_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                self.uses_formats = true;
+                let helper = match name {
+                    "note_name" => "gak_native_formats_note_name",
+                    "note_data" => "gak_native_formats_note_data",
+                    _ => "gak_native_formats_note_number",
+                };
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax", self.arg0(), report_slot * 8, self.arg1()).unwrap();
+                if !matches!(name, "note_name" | "note_data") {
+                    let part = match name {
+                        "note_type_u64" => 0,
+                        "note_offset_u64" => 1,
+                        _ => 2,
+                    };
+                    writeln!(self.code, "    mov {}, {part}", self.arg2()).unwrap();
+                }
+                writeln!(self.code, "    call {helper}").unwrap();
+                if name == "note_data" {
+                    return self.formats_range_result();
+                }
+                let ready = self.label();
+                if name == "note_name" {
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                writeln!(self.code, "    mov r11, QWORD PTR [rip+gak_formats_error]\n    test r11, r11\n    jz {ready}\n    mov rax, r11\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if name == "note_size" { Scalar::Int } else { Scalar::UInt });
+            }
             ("resource_index", [report, kind, resource_name, language]) => {
                 let mut slots = [0_usize; 4];
                 for (position, (argument, expected)) in [

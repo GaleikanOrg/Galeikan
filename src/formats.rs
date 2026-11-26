@@ -313,6 +313,14 @@ pub struct ResourceInfo {
 }
 
 #[derive(Clone)]
+pub struct ElfNoteInfo {
+    pub name: String,
+    pub kind: u64,
+    pub offset: usize,
+    pub size: usize,
+}
+
+#[derive(Clone)]
 pub struct FormatReport {
     pub name: &'static str,
     pub byte_order: &'static str,
@@ -335,6 +343,7 @@ pub struct FormatReport {
     elf_load_segments: Vec<LoadSegment>,
     elf_dynamic: Option<(usize, u64)>,
     elf_note_segments: Vec<(u64, u64)>,
+    elf_notes: Arc<OnceLock<Result<Vec<ElfNoteInfo>, String>>>,
     elf_file_type: u16,
     elf_section_types: Vec<u32>,
     elf_dynsym_sections: Vec<(usize, usize, usize)>,
@@ -597,6 +606,89 @@ impl FormatReport {
         Ok(found.map_or_else(String::new, |id: Vec<u8>| {
             id.iter().map(|byte| format!("{byte:02x}")).collect()
         }))
+    }
+
+    pub fn notes(&self, bytes: &[u8]) -> Result<&[ElfNoteInfo], String> {
+        if self.kind() != "elf" {
+            return Err("ELF notes require an ELF image".into());
+        }
+        self.elf_notes
+            .get_or_init(|| self.parse_elf_notes(bytes))
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(Clone::clone)
+    }
+
+    fn parse_elf_notes(&self, bytes: &[u8]) -> Result<Vec<ElfNoteInfo>, String> {
+        let mut notes = Vec::new();
+        let mut total_bytes = 0_u64;
+        let mut ranges = self.elf_note_segments.clone();
+        for (section, kind) in self.section_info.iter().zip(&self.elf_section_types) {
+            if *kind != 7 || section.file_size == 0 {
+                continue;
+            }
+            let start = section.file_offset as u64;
+            let end = start
+                .checked_add(section.file_size as u64)
+                .ok_or("ELF note range overflow")?;
+            if !self.elf_note_segments.iter().any(|(offset, size)| {
+                offset.checked_add(*size).is_some_and(|limit| start >= *offset && end <= limit)
+            }) {
+                ranges.push((start, section.file_size as u64));
+            }
+        }
+        for (offset, size) in ranges {
+            if size == 0 {
+                continue;
+            }
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or("ELF note data exceeds 16 MiB")?;
+            if total_bytes > MAX_ELF_NOTE_BYTES {
+                return Err("ELF note data exceeds 16 MiB".into());
+            }
+            let start = usize::try_from(offset).map_err(|_| "ELF note range outside captured Source")?;
+            let length = usize::try_from(size).map_err(|_| "ELF note range outside captured Source")?;
+            let data = span(bytes, start, length)
+                .map_err(|_| "ELF note range outside captured Source")?;
+            let mut cursor = 0_usize;
+            while cursor < data.len() {
+                if data.len() - cursor < 12 {
+                    return Err("truncated ELF note header".into());
+                }
+                if notes.len() >= MAX_ELF_NOTE_ENTRIES {
+                    return Err("ELF note entry limit exceeded".into());
+                }
+                let name_size = number(data, cursor, 4, self.byte_order == "big-endian")? as usize;
+                let desc_size = number(data, cursor + 4, 4, self.byte_order == "big-endian")? as usize;
+                let kind = number(data, cursor + 8, 4, self.byte_order == "big-endian")?;
+                cursor += 12;
+                let padded_name = name_size.checked_add(3).ok_or("ELF note range overflow")? & !3;
+                if padded_name > data.len() - cursor {
+                    return Err("truncated ELF note name".into());
+                }
+                let name = &data[cursor..cursor + name_size];
+                cursor += padded_name;
+                let padded_desc = desc_size.checked_add(3).ok_or("ELF note range overflow")? & !3;
+                if padded_desc > data.len() - cursor {
+                    return Err("truncated ELF note data".into());
+                }
+                let raw_name = name.strip_suffix(&[0]).unwrap_or(name);
+                let name = if raw_name.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+                    String::from_utf8(raw_name.to_vec()).unwrap()
+                } else {
+                    format!("hex:{}", raw_name.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                };
+                notes.push(ElfNoteInfo {
+                    name,
+                    kind,
+                    offset: start + cursor,
+                    size: desc_size,
+                });
+                cursor += padded_desc;
+            }
+        }
+        Ok(notes)
     }
     pub fn kind(&self) -> &'static str {
         if self.name.starts_with("PE") {
@@ -4292,6 +4384,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_load_segments: Vec::new(),
         elf_dynamic: None,
         elf_note_segments: Vec::new(),
+        elf_notes: Arc::new(OnceLock::new()),
         elf_file_type: 0,
         elf_section_types: Vec::new(),
         elf_dynsym_sections: Vec::new(),
@@ -4733,6 +4826,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_load_segments,
         elf_dynamic,
         elf_note_segments,
+        elf_notes: Arc::new(OnceLock::new()),
         elf_file_type,
         elf_section_types,
         elf_dynsym_sections,

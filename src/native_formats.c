@@ -66,6 +66,10 @@ typedef struct {
     uint64_t address;
 } GakFormatRange;
 
+static GakFormatRange *gak_format_range(const GakFormat *format,
+                                        uint64_t start, uint64_t end,
+                                        uint64_t address_kind, uint64_t address);
+
 typedef struct {
     const void *source;
     uint64_t offset;
@@ -826,6 +830,168 @@ void *gak_native_formats_build_id(const void *value) {
         hex[2 * index + 1] = digits[scan.id[index] & 15];
     }
     return gak_format_box(hex, 2 * scan.id_size);
+}
+
+typedef struct {
+    uint64_t count;
+    const uint8_t *name;
+    uint64_t name_size;
+    uint64_t kind;
+    uint64_t offset;
+    uint64_t size;
+} GakElfNoteSelection;
+
+static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
+                               uint64_t offset, uint64_t size, int big,
+                               int64_t selected, GakElfNoteSelection *result,
+                               uint64_t *total_bytes) {
+    if (!size) return 1;
+    if (size > 16u * 1024u * 1024u - *total_bytes) {
+        gak_format_fail("ELF note data exceeds 16 MiB"); return 0;
+    }
+    *total_bytes += size;
+    if (!gak_span(length, offset, size)) {
+        gak_format_fail("ELF note range outside captured Source"); return 0;
+    }
+    uint64_t cursor = 0;
+    while (cursor < size) {
+        if (size - cursor < 12) {
+            gak_format_fail("truncated ELF note header"); return 0;
+        }
+        if (result->count >= 100000u) {
+            gak_format_fail("ELF note entry limit exceeded"); return 0;
+        }
+        uint64_t name_size = gak_number(bytes, offset + cursor, 4, big);
+        uint64_t data_size = gak_number(bytes, offset + cursor + 4, 4, big);
+        uint64_t kind = gak_number(bytes, offset + cursor + 8, 4, big);
+        cursor += 12;
+        uint64_t padded_name = (name_size + 3u) & ~(uint64_t)3u;
+        if (padded_name > size - cursor) {
+            gak_format_fail("truncated ELF note name"); return 0;
+        }
+        const uint8_t *name = bytes + offset + cursor;
+        cursor += padded_name;
+        uint64_t padded_data = (data_size + 3u) & ~(uint64_t)3u;
+        if (padded_data > size - cursor) {
+            gak_format_fail("truncated ELF note data"); return 0;
+        }
+        if (selected >= 0 && (uint64_t)selected == result->count) {
+            result->name = name;
+            result->name_size = name_size;
+            result->kind = kind;
+            result->offset = offset + cursor;
+            result->size = data_size;
+        }
+        result->count++;
+        cursor += padded_data;
+    }
+    return 1;
+}
+
+static int gak_elf_note_scan(const void *value, int64_t selected,
+                             GakElfNoteSelection *result) {
+    const GakFormat *format = value;
+    if (!format || format->kind != 2) {
+        gak_format_fail("ELF notes require an ELF image"); return 0;
+    }
+    const GakSourceHead *source = format->source;
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t length = source->end - source->start;
+    unsigned width = format->bits == 32 ? 4 : 8;
+    int big = format->big_endian != 0;
+    uint64_t total_bytes = 0;
+    for (uint64_t index = 0; index < format->program_count; index++) {
+        uint64_t at = format->program_table + index * format->program_stride;
+        if (gak_number(bytes, at, 4, big) != 4) continue;
+        uint64_t offset = gak_number(bytes, at + (width == 4 ? 4 : 8), width, big);
+        uint64_t size = gak_number(bytes, at + (width == 4 ? 16 : 32), width, big);
+        if (!gak_elf_note_region(bytes, length, offset, size, big,
+                                 selected, result, &total_bytes)) return 0;
+    }
+    for (uint64_t index = 1; index < format->sections; index++) {
+        uint64_t at = format->section_table + index * format->section_stride;
+        if (gak_number(bytes, at + 4, 4, big) != 7) continue;
+        uint64_t offset = gak_number(bytes, at + (width == 4 ? 16 : 24), width, big);
+        uint64_t size = gak_number(bytes, at + (width == 4 ? 20 : 32), width, big);
+        if (!size) continue;
+        uint64_t end = offset + size;
+        int covered = 0;
+        for (uint64_t program = 0; program < format->program_count; program++) {
+            uint64_t ph = format->program_table + program * format->program_stride;
+            if (gak_number(bytes, ph, 4, big) != 4) continue;
+            uint64_t first = gak_number(bytes, ph + (width == 4 ? 4 : 8), width, big);
+            uint64_t count = gak_number(bytes, ph + (width == 4 ? 16 : 32), width, big);
+            if (first <= offset && count <= UINT64_MAX - first &&
+                end >= offset && end <= first + count) {
+                covered = 1; break;
+            }
+        }
+        if (covered) continue;
+        if (!gak_elf_note_region(bytes, length, offset, size, big,
+                                 selected, result, &total_bytes)) return 0;
+    }
+    if (selected >= 0 && (uint64_t)selected >= result->count) {
+        gak_format_fail("ELF note index out of range"); return 0;
+    }
+    return 1;
+}
+
+int64_t gak_native_formats_note_count(const void *value) {
+    gak_formats_error = NULL;
+    GakElfNoteSelection result = {0};
+    if (!gak_elf_note_scan(value, -1, &result)) return -1;
+    return (int64_t)result.count;
+}
+
+void *gak_native_formats_note_name(const void *value, int64_t index) {
+    gak_formats_error = NULL;
+    GakElfNoteSelection result = {0};
+    if (index < 0 || !gak_elf_note_scan(value, index, &result)) {
+        if (!gak_formats_error) gak_format_fail("ELF note index out of range");
+        return NULL;
+    }
+    uint64_t size = result.name_size;
+    if (size && result.name[size - 1] == 0) size--;
+    int printable = 1;
+    for (uint64_t at = 0; at < size; at++) {
+        if (result.name[at] < 0x20 || result.name[at] > 0x7e) {
+            printable = 0; break;
+        }
+    }
+    if (printable) return gak_format_box((const char *)result.name, (size_t)size);
+    static const char digits[] = "0123456789abcdef";
+    char *hex = malloc((size_t)(4 + size * 2));
+    if (!hex) { gak_format_fail("native allocation failed"); return NULL; }
+    memcpy(hex, "hex:", 4);
+    for (uint64_t at = 0; at < size; at++) {
+        hex[4 + at * 2] = digits[result.name[at] >> 4];
+        hex[5 + at * 2] = digits[result.name[at] & 15];
+    }
+    void *box = gak_format_box(hex, (size_t)(4 + size * 2));
+    free(hex);
+    return box;
+}
+
+uint64_t gak_native_formats_note_number(const void *value, int64_t index,
+                                         int64_t part) {
+    gak_formats_error = NULL;
+    GakElfNoteSelection result = {0};
+    if (index < 0 || part < 0 || part > 2 ||
+        !gak_elf_note_scan(value, index, &result)) {
+        if (!gak_formats_error) gak_format_fail("ELF note index out of range");
+        return 0;
+    }
+    return part == 0 ? result.kind : part == 1 ? result.offset : result.size;
+}
+
+void *gak_native_formats_note_data(const void *value, int64_t index) {
+    gak_formats_error = NULL;
+    GakElfNoteSelection result = {0};
+    if (index < 0 || !gak_elf_note_scan(value, index, &result)) {
+        if (!gak_formats_error) gak_format_fail("ELF note index out of range");
+        return NULL;
+    }
+    return gak_format_range(value, result.offset, result.offset + result.size, 0, 0);
 }
 
 void *gak_native_formats_summary(const void *value) {

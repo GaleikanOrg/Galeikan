@@ -74,7 +74,7 @@ The extensions **describe intended use, not different languages**. Both `.gak` a
 | Workflow | Concrete capability | Start here |
 | :--- | :--- | :--- |
 | Inspect bytes | Bounded `Source` snapshots, views, typed `Observation` values, hashes, and byte-pattern searches | [`inspect_script.gaks`](examples/inspect_script.gaks), [`masked_hunt.gak`](examples/masked_hunt.gak) |
-| Read executable formats | Inspect PE and ELF headers, sections, symbols, dependencies, imports, exports, relocations, and PE resources | [`binary_triage.gak`](examples/binary_triage.gak), [`pe_resource_inventory.gak`](examples/pe_resource_inventory.gak), [`pe_resource_extract.gak`](examples/pe_resource_extract.gak) |
+| Read executable formats | Inspect PE and ELF headers, sections, symbols, dependencies, imports, exports, relocations, PE resources, and ELF notes | [`binary_triage.gak`](examples/binary_triage.gak), [`pe_resource_inventory.gak`](examples/pe_resource_inventory.gak), [`pe_resource_extract.gak`](examples/pe_resource_extract.gak), [`elf_notes.gak`](examples/elf_notes.gak) |
 | Disassemble | Decode bounded x86 instruction ranges and inspect control-flow-oriented views | [`disassemble.gak`](examples/disassemble.gak) |
 | Record research | Build findings with source lineage, export a case, and verify its hashes without rerunning the original program | [`case_report.gak`](examples/case_report.gak), [`case_lineage.gak`](examples/case_lineage.gak) |
 | Automate access | Declare file, network, process-inspection, or Python effects in source and grant them at launch | [`tcp_probe.gak`](examples/tcp_probe.gak), [`process_regions.gak`](examples/process_regions.gak) |

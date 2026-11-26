@@ -1,0 +1,27 @@
+# Inventory ELF notes without executing the input file.
+# Run with: galeikan run examples/elf_notes.gak --allow-read <directory> -- <elf-file>
+requires { file.read }
+
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 67108864))
+if formats.kind(report) != "elf" {
+    print "ELF input required"
+} else {
+    let total = formats.note_count(report)
+    let shown = if total < 64 { total } else { 64 }
+    print "ELF note entries"
+    print total
+    for index in iter.range(shown) {
+        print formats.note_name(report, index)
+        print formats.note_type_u64(report, index)
+        print formats.note_offset_u64(report, index)
+        print formats.note_size(report, index)
+        if formats.note_size(report, index) > 0 {
+            print binary.sha256(formats.note_data(report, index))
+        }
+    }
+}

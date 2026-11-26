@@ -7323,6 +7323,117 @@ fn elf_build_ids_match_ast_vm_and_native() {
 }
 
 #[test]
+fn elf_notes_match_ast_vm_and_native() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let mut bytes = vec![0_u8; 0x200];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4..7].copy_from_slice(&[2, 1, 1]);
+    bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[64..68].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[72..80].copy_from_slice(&0x100_u64.to_le_bytes());
+    bytes[96..104].copy_from_slice(&20_u64.to_le_bytes());
+    bytes[104..112].copy_from_slice(&20_u64.to_le_bytes());
+    bytes[0x100..0x104].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[0x104..0x108].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[0x108..0x10c].copy_from_slice(&3_u32.to_le_bytes());
+    bytes[0x10c..0x110].copy_from_slice(b"GNU\0");
+    bytes[0x110..0x114].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+    let file = s.0.join("notes.elf");
+    let script = s.write(
+        "elf-notes.gak",
+        "requires { file.read }\nimport std.binary\nimport std.formats\nlet report = formats.probe(binary.analyze(\"notes.elf\", 4096))\nprint formats.note_count(report)\nprint formats.note_name(report, 0)\nprint formats.note_type_u64(report, 0)\nprint formats.note_offset_u64(report, 0)\nprint formats.note_size(report, 0)\nprint binary.sha256(formats.note_data(report, 0))\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let expected = "1\nGNU\n3\n272\n4\n5f78c33274e43fa9de5659265c1d917e25c03722dcb0b8d27db8d5feaa813953\n";
+    for (name, variant, expected_output, error) in [
+        ("program note", bytes.clone(), Some(expected), None),
+        ("big-endian ELF32", {
+            let mut v = vec![0_u8; 0x200];
+            v[..4].copy_from_slice(b"\x7fELF");
+            v[4..7].copy_from_slice(&[1, 2, 1]);
+            v[16..18].copy_from_slice(&2_u16.to_be_bytes());
+            v[18..20].copy_from_slice(&3_u16.to_be_bytes());
+            v[20..24].copy_from_slice(&1_u32.to_be_bytes());
+            v[28..32].copy_from_slice(&52_u32.to_be_bytes());
+            v[40..42].copy_from_slice(&52_u16.to_be_bytes());
+            v[42..44].copy_from_slice(&32_u16.to_be_bytes());
+            v[44..46].copy_from_slice(&1_u16.to_be_bytes());
+            v[52..56].copy_from_slice(&4_u32.to_be_bytes());
+            v[56..60].copy_from_slice(&0x100_u32.to_be_bytes());
+            v[68..72].copy_from_slice(&20_u32.to_be_bytes());
+            v[72..76].copy_from_slice(&20_u32.to_be_bytes());
+            v[0x100..0x104].copy_from_slice(&4_u32.to_be_bytes());
+            v[0x104..0x108].copy_from_slice(&4_u32.to_be_bytes());
+            v[0x108..0x10c].copy_from_slice(&3_u32.to_be_bytes());
+            v[0x10c..0x114].copy_from_slice(&bytes[0x10c..0x114]);
+            v
+        }, Some(expected), None),
+        ("overlapping section", {
+            let mut v = bytes.clone();
+            v[40..48].copy_from_slice(&0x140_u64.to_le_bytes());
+            v[58..60].copy_from_slice(&64_u16.to_le_bytes());
+            v[60..62].copy_from_slice(&2_u16.to_le_bytes());
+            v[0x184..0x188].copy_from_slice(&7_u32.to_le_bytes());
+            v[0x198..0x1a0].copy_from_slice(&0x100_u64.to_le_bytes());
+            v[0x1a0..0x1a8].copy_from_slice(&20_u64.to_le_bytes());
+            v
+        }, Some(expected), None),
+        ("section only", {
+            let mut v = bytes.clone();
+            v[64..68].copy_from_slice(&0_u32.to_le_bytes());
+            v[40..48].copy_from_slice(&0x140_u64.to_le_bytes());
+            v[58..60].copy_from_slice(&64_u16.to_le_bytes());
+            v[60..62].copy_from_slice(&2_u16.to_le_bytes());
+            v[0x184..0x188].copy_from_slice(&7_u32.to_le_bytes());
+            v[0x198..0x1a0].copy_from_slice(&0x100_u64.to_le_bytes());
+            v[0x1a0..0x1a8].copy_from_slice(&20_u64.to_le_bytes());
+            v
+        }, Some(expected), None),
+        ("empty descriptor", {
+            let mut v = bytes.clone();
+            v[96..104].copy_from_slice(&16_u64.to_le_bytes());
+            v[104..112].copy_from_slice(&16_u64.to_le_bytes());
+            v[0x104..0x108].copy_from_slice(&0_u32.to_le_bytes());
+            v
+        }, Some("1\nGNU\n3\n272\n0\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"), None),
+        ("truncated data", {
+            let mut v = bytes.clone();
+            v[96..104].copy_from_slice(&19_u64.to_le_bytes());
+            v
+        }, None, Some("truncated ELF note data")),
+    ] {
+        fs::write(&file, variant).unwrap();
+        let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script).args(["--engine", engine, "--allow-read"])
+            .arg(&s.0).output().unwrap();
+        let ast = run("ast");
+        let vm = run("vm");
+        let native = Command::new(&executable)
+            .arg("--allow-read").arg(&s.0).output().unwrap();
+        assert_eq!(ast.status.success(), vm.status.success(), "{name}");
+        assert_eq!(native.status.success(), vm.status.success(), "{name}");
+        assert_eq!(ast.stdout, vm.stdout, "{name}");
+        assert_eq!(native.stdout, vm.stdout, "{name}");
+        if let Some(expected_output) = expected_output {
+            assert_eq!(vm.stdout, expected_output.as_bytes(), "{name}");
+        }
+        if let Some(error) = error {
+            assert!(String::from_utf8_lossy(&vm.stderr).contains(error), "{name}");
+            assert_eq!(native.stderr, vm.stderr, "{name}");
+        }
+    }
+}
+
+#[test]
 fn native_elf_relocations_match_vm_from_sections_and_dynamic_tables() {
     if !gcc_available() {
         return;
