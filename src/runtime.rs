@@ -7145,6 +7145,15 @@ impl Runtime {
                 i64::try_from(report.resources(source.bytes())?.len())
                     .map_err(|_| "PE resource count outside i64 range")?,
             )),
+            ("resource_index", [Value::Format(source, report), kind, name, language]) => {
+                let index = report.resource_index(
+                    source.bytes(),
+                    kind.as_str()?,
+                    name.as_str()?,
+                    language.as_str()?,
+                )?;
+                Ok(Value::Int(index as i64))
+            }
             (
                 "resource_type" | "resource_name" | "resource_language" | "resource_rva"
                 | "resource_size" | "resource_codepage" | "resource_data",
@@ -9595,6 +9604,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "load_data") => (&[Format, Int], Source),
         ("formats", "resource_directory_view") => (&[Format], Source),
         ("formats", "resource_count") => (&[Format], Int),
+        ("formats", "resource_index") => (&[Format, Str, Str, Str], Int),
         ("formats", "resource_type" | "resource_name" | "resource_language") => (&[Format, Int], Str),
         ("formats", "resource_rva" | "resource_codepage") => (&[Format, Int], UInt),
         ("formats", "resource_size") => (&[Format, Int], Int),

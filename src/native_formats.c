@@ -4004,8 +4004,21 @@ static int gak_resource_dir(const uint8_t *root, uint64_t length, uint32_t at,
     return 1;
 }
 
+static int gak_resource_equals(const uint8_t *root, uint64_t length,
+                               uint32_t value, const void *boxed) {
+    if (!boxed) return 0;
+    char text[16384];
+    size_t text_length = 0;
+    if (!gak_resource_label(root, length, value, text, sizeof(text), &text_length)) return 0;
+    uint64_t wanted_length = 0;
+    memcpy(&wanted_length, boxed, sizeof(wanted_length));
+    return wanted_length == text_length &&
+           memcmp((const uint8_t *)boxed + 8, text, text_length) == 0;
+}
+
 static int gak_resource_scan(const GakFormat *format, int64_t selected,
-                             GakResourceInfo *out, uint64_t *count) {
+                             GakResourceInfo *out, uint64_t *count,
+                             const void *filters[3], int64_t *found) {
     if (!format || format->kind != 1) {
         gak_format_fail("PE resources require a PE image"); return 0;
     }
@@ -4065,6 +4078,13 @@ static int gak_resource_scan(const GakFormat *format, int64_t selected,
                 if (*count >= 10000) {
                     gak_format_fail("PE resource entry limit exceeded"); return 0;
                 }
+                if (filters && found && *found < 0) {
+                    int match = gak_resource_equals(root, length, kind, filters[0]) &&
+                                gak_resource_equals(root, length, name, filters[1]) &&
+                                gak_resource_equals(root, length, language, filters[2]);
+                    if (gak_formats_error) return 0;
+                    if (match) *found = (int64_t)*count;
+                }
                 if ((int64_t)*count == selected && out) {
                     out->root = root; out->length = length;
                     out->labels[0] = kind; out->labels[1] = name;
@@ -4086,8 +4106,22 @@ static int gak_resource_scan(const GakFormat *format, int64_t selected,
 int64_t gak_native_formats_resource_count(const void *value) {
     gak_formats_error = NULL;
     uint64_t count = 0;
-    if (!gak_resource_scan(value, -1, NULL, &count)) return -1;
+    if (!gak_resource_scan(value, -1, NULL, &count, NULL, NULL)) return -1;
     return (int64_t)count;
+}
+
+int64_t gak_native_formats_resource_index(const void *value, const void *kind,
+                                           const void *name, const void *language) {
+    gak_formats_error = NULL;
+    if (!kind || !name || !language) {
+        gak_format_fail("invalid PE resource label"); return -1;
+    }
+    const void *filters[3] = {kind, name, language};
+    uint64_t count = 0;
+    int64_t found = -1;
+    if (!gak_resource_scan(value, -1, NULL, &count, filters, &found)) return -1;
+    if (found < 0) gak_format_fail("PE resource not found");
+    return found;
 }
 
 void *gak_native_formats_resource_text(const void *value, int64_t index, int64_t part) {
@@ -4095,7 +4129,7 @@ void *gak_native_formats_resource_text(const void *value, int64_t index, int64_t
     GakResourceInfo info = {0};
     uint64_t count = 0;
     if (index < 0 || part < 0 || part > 2 ||
-        !gak_resource_scan(value, index, &info, &count)) {
+        !gak_resource_scan(value, index, &info, &count, NULL, NULL)) {
         if (!gak_formats_error) gak_format_fail("PE resource index out of range");
         return NULL;
     }
@@ -4111,7 +4145,7 @@ uint64_t gak_native_formats_resource_number(const void *value, int64_t index, in
     GakResourceInfo info = {0};
     uint64_t count = 0;
     if (index < 0 || part < 0 || part > 2 ||
-        !gak_resource_scan(value, index, &info, &count)) {
+        !gak_resource_scan(value, index, &info, &count, NULL, NULL)) {
         if (!gak_formats_error) gak_format_fail("PE resource index out of range");
         return 0;
     }
@@ -4122,7 +4156,7 @@ void *gak_native_formats_resource_data(const void *value, int64_t index) {
     gak_formats_error = NULL;
     GakResourceInfo info = {0};
     uint64_t count = 0;
-    if (index < 0 || !gak_resource_scan(value, index, &info, &count)) {
+    if (index < 0 || !gak_resource_scan(value, index, &info, &count, NULL, NULL)) {
         if (!gak_formats_error) gak_format_fail("PE resource index out of range");
         return NULL;
     }

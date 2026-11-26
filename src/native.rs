@@ -6097,6 +6097,29 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_resource_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
+            ("resource_index", [report, kind, resource_name, language]) => {
+                let mut slots = [0_usize; 4];
+                for (position, (argument, expected)) in [
+                    (report, Scalar::Format),
+                    (kind, Scalar::Str),
+                    (resource_name, Scalar::Str),
+                    (language, Scalar::Str),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if self.expr(argument, scope)? != expected {
+                        return Err(format!("formats.resource_index argument {} has the wrong type", position + 1));
+                    }
+                    let slot = self.reserve_slot()?;
+                    writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+                    slots[position] = slot;
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_native_formats_resource_index\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8, self.arg3(), slots[3] * 8).unwrap();
+                return Ok(Scalar::Int);
+            }
             (
                 "resource_type" | "resource_name" | "resource_language" | "resource_rva"
                 | "resource_size" | "resource_codepage" | "resource_data",

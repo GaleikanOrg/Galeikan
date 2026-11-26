@@ -3416,6 +3416,21 @@ impl FormatReport {
             .map_err(Clone::clone)
     }
 
+    pub fn resource_index(
+        &self,
+        bytes: &[u8],
+        kind: &str,
+        name: &str,
+        language: &str,
+    ) -> Result<usize, String> {
+        self.resources(bytes)?
+            .iter()
+            .position(|entry| {
+                entry.kind == kind && entry.name == name && entry.language == language
+            })
+            .ok_or_else(|| "PE resource not found".into())
+    }
+
     fn parse_pe_resources(&self, bytes: &[u8]) -> Result<Vec<ResourceInfo>, String> {
         let (start, end, _) = match &self.pe_resource_directory {
             Ok(None) if self.name.starts_with("PE") => return Ok(Vec::new()),
@@ -5967,6 +5982,8 @@ mod tests {
             assert_eq!(resources.len(), 1);
             assert_eq!((&*resources[0].kind, &*resources[0].name, &*resources[0].language), ("#10", "Résumé🔒", "#1033"));
             assert_eq!((resources[0].rva, resources[0].size, resources[0].codepage), (0x1080, 4, 1200));
+            assert_eq!(report.resource_index(&bytes, "#10", "Résumé🔒", "#1033").unwrap(), 0);
+            assert!(report.resource_index(&bytes, "#10", "Résumé🔒", "#1031").is_err());
             assert_eq!(report.resource_data_range(&bytes, 0).unwrap(), (0x280, 0x284, 0x1080));
             assert!(report.resource_data_range(&bytes, 1).is_err());
 

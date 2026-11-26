@@ -1,0 +1,16 @@
+# Extract one PE resource without executing the input binary.
+# Run with: galeikan run examples/pe_resource_extract.gak --allow-read <input-dir> --allow-write <output-dir> -- <binary> <type> <name> <language> <output-file>
+# Numeric identifiers use the form #<id>, for example #10 #1 #1033.
+requires { file.read, file.write }
+
+import std.binary
+import std.cli
+import std.file
+import std.formats
+
+let source = binary.analyze(cli.arg(0), 67108864)
+let report = formats.probe(source)
+let index = formats.resource_index(report, cli.arg(1), cli.arg(2), cli.arg(3))
+let payload = formats.resource_data(report, index)
+print binary.sha256(payload)
+print file.write(cli.arg(4), payload)
