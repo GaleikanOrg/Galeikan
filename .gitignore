@@ -8,3 +8,9 @@ __pycache__/
 /site/
 /docs/legacy-de/
 /AGENTS.md
+/examples/*.gak.exe
+/examples/*.gaks.exe
+/examples/*.gak.native
+/examples/*.gaks.native
+/examples/galeikan_asm.dll
+/examples/libgaleikan_asm.so
