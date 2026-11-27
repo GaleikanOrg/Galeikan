@@ -1,0 +1,27 @@
+# Decode the instruction at each saved x86-64 thread RIP in a Linux ELF core.
+# Run with: galeikan run examples/elf_core_instruction.gak --allow-read <directory> -- <core-file>
+requires { file.read }
+
+import std.asm
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+import std.result
+
+fn instruction_text(report: Format, rip: u64) -> Result<str> {
+    let window: Source = formats.va_u64(report, rip, 15)
+    let instruction: Instruction = asm.decode_u64(window, 0, rip, 64)
+    return asm.text(instruction)
+}
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 536870912))
+let total = formats.core_thread_count(report)
+let shown = if total < 64 { total } else { 64 }
+print "Saved x86-64 thread instructions"
+for index in iter.range(shown) {
+    let rip: u64 = formats.core_thread_register_u64(report, index, "rip")
+    print formats.core_thread_pid(report, index)
+    print rip
+    print result.recover(instruction_text(report, rip), "instruction bytes unavailable")
+}

@@ -7709,14 +7709,22 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
     bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
     bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
     bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
-    bytes[56..58].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&2_u16.to_le_bytes());
     bytes[64..68].copy_from_slice(&4_u32.to_le_bytes());
     bytes[72..80].copy_from_slice(&0x100_u64.to_le_bytes());
     let note_size = (first.len() + second.len()) as u64;
     bytes[96..104].copy_from_slice(&note_size.to_le_bytes());
     bytes[104..112].copy_from_slice(&note_size.to_le_bytes());
+    bytes[120..124].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[128..136].copy_from_slice(&0x400_u64.to_le_bytes());
+    bytes[136..144].copy_from_slice(&0x400040_u64.to_le_bytes());
+    bytes[144..152].copy_from_slice(&0x400040_u64.to_le_bytes());
+    bytes[152..160].copy_from_slice(&32_u64.to_le_bytes());
+    bytes[160..168].copy_from_slice(&32_u64.to_le_bytes());
+    bytes[168..172].copy_from_slice(&5_u32.to_le_bytes());
     bytes[0x100..0x100 + first.len()].copy_from_slice(&first);
     bytes[0x100 + first.len()..0x100 + first.len() + second.len()].copy_from_slice(&second);
+    bytes[0x400] = 0x90;
     let file = s.0.join("core.elf");
     let script = s.write("core-threads.gak", "requires { file.read }\nimport std.binary\nimport std.formats\nlet report = formats.probe(binary.analyze(\"core.elf\", 4096))\nprint formats.core_thread_count(report)\nprint formats.core_thread_pid(report, 0)\nprint formats.core_thread_signal(report, 0)\nprint formats.core_thread_register_u64(report, 0, \"rip\")\nprint formats.core_thread_register_u64(report, 1, \"rsp\")\nprint formats.core_thread_pid(report, 1)\n");
     let built = s.compile(&script);
@@ -7744,6 +7752,24 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
             assert_eq!(native.stderr, vm.stderr, "{name}");
         }
     }
+    fs::write(&file, &bytes).unwrap();
+    let example = s.write("core-instruction.gak", include_str!("../examples/elf_core_instruction.gak"));
+    let built = s.compile(&example);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("run").arg(&example).args(["--engine", engine, "--allow-read"])
+        .arg(&s.0).arg("--").arg(&file).output().unwrap();
+    let ast = run("ast");
+    let vm = run("vm");
+    let native = Command::new(&executable).arg("--allow-read").arg(&s.0)
+        .arg("--").arg(&file).output().unwrap();
+    assert!(ast.status.success(), "{}", String::from_utf8_lossy(&ast.stderr));
+    assert_eq!(ast.stdout, vm.stdout);
+    assert_eq!(ast.stdout, native.stdout);
+    let output = String::from_utf8(ast.stdout).unwrap();
+    assert!(output.contains("nop\n"), "{output}");
+    assert!(output.contains("instruction bytes unavailable\n"), "{output}");
 }
 
 #[test]
