@@ -6280,7 +6280,8 @@ static int gak_archive_decimal(const uint8_t *text, uint64_t width, uint64_t *re
 }
 
 static int gak_archive_scan(const void *source_pointer, int64_t selected,
-                            GakArchiveMember *member, uint64_t *total) {
+                            GakArchiveMember *member, uint64_t *total,
+                            const void *query, int64_t *found) {
     gak_formats_error = NULL;
     if (selected < -1) { gak_format_fail("archive member index out of range"); return 0; }
     if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
@@ -6378,6 +6379,13 @@ static int gak_archive_scan(const void *source_pointer, int64_t selected,
             if (selected >= 0 && count == (uint64_t)selected) {
                 *member = (GakArchiveMember){name, name_size, data_start, end};
             }
+            if (query && found && *found < 0) {
+                uint64_t query_size;
+                memcpy(&query_size, query, 8);
+                if (query_size == name_size &&
+                    memcmp((const uint8_t *)query + 8, name, (size_t)name_size) == 0)
+                    *found = (int64_t)count;
+            }
             count++;
         }
         if (size & 1) {
@@ -6399,15 +6407,25 @@ static int gak_archive_scan(const void *source_pointer, int64_t selected,
 
 int64_t gak_native_formats_archive_count(const void *source) {
     uint64_t count;
-    if (!gak_archive_scan(source, -1, NULL, &count)) return -1;
+    if (!gak_archive_scan(source, -1, NULL, &count, NULL, NULL)) return -1;
     return (int64_t)count;
+}
+
+int64_t gak_native_formats_archive_index(const void *source, const void *name) {
+    gak_formats_error = NULL;
+    if (!name) { gak_format_fail("invalid archive member name"); return -1; }
+    uint64_t count;
+    int64_t found = -1;
+    if (!gak_archive_scan(source, -1, NULL, &count, name, &found)) return -1;
+    if (found < 0) gak_format_fail("archive member not found");
+    return found;
 }
 
 void *gak_native_formats_archive_name(const void *source, int64_t index) {
     if (index < 0) { gak_format_fail("archive member index out of range"); return NULL; }
     GakArchiveMember member;
     uint64_t count;
-    if (!gak_archive_scan(source, index, &member, &count)) return NULL;
+    if (!gak_archive_scan(source, index, &member, &count, NULL, NULL)) return NULL;
     return gak_format_box((const char *)member.name, (size_t)member.name_size);
 }
 
@@ -6415,7 +6433,7 @@ uint64_t gak_native_formats_archive_number(const void *source, int64_t index, ui
     if (index < 0) { gak_format_fail("archive member index out of range"); return 0; }
     GakArchiveMember member;
     uint64_t count;
-    if (!gak_archive_scan(source, index, &member, &count)) return 0;
+    if (!gak_archive_scan(source, index, &member, &count, NULL, NULL)) return 0;
     return part ? member.end - member.start : member.start;
 }
 
@@ -6423,7 +6441,7 @@ void *gak_native_formats_archive_data(const void *source, int64_t index) {
     if (index < 0) { gak_format_fail("archive member index out of range"); return NULL; }
     GakArchiveMember member;
     uint64_t count;
-    if (!gak_archive_scan(source, index, &member, &count)) return NULL;
+    if (!gak_archive_scan(source, index, &member, &count, NULL, NULL)) return NULL;
     GakFormat format = {0};
     format.source = source;
     return gak_format_range(&format, member.start, member.end, 0, 0);

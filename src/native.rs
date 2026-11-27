@@ -5258,6 +5258,22 @@ impl Codegen {
                 writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_archive_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
                 return Ok(Scalar::Int);
             }
+            ("archive_index", [source, member_name]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err("formats.archive_index expects Source".into());
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(member_name, scope)? != Scalar::Str {
+                    return Err("formats.archive_index name must be str".into());
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_formats_archive_index",
+                    self.arg0(), source_slot * 8, self.arg1()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                self.uses_formats = true;
+                return Ok(Scalar::Int);
+            }
             ("archive_name" | "archive_offset_u64" | "archive_size" | "archive_data", [source, index]) => {
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));

@@ -152,6 +152,41 @@ fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
                 "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
         }
     }
+    let lookup_script = s.write("archive-lookup.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet archive = binary.analyze(cli.arg(0), 4096)\nlet index = formats.archive_index(archive, cli.arg(1))\nprint index\nprint formats.archive_name(archive, index)\n");
+    let built = s.compile(&lookup_script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let lookup_executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (name, expected) in [
+        ("very_long_object_member.o", "0\nvery_long_object_member.o\n"),
+        ("bsd_long_member.o", "1\nbsd_long_member.o\n"),
+        ("short.o", "2\nshort.o\n"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&lookup_executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&sample).arg(name).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&lookup_script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&sample).arg(name).output().unwrap()
+            };
+            assert!(output.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected.as_bytes(), "{name}/{engine}");
+        }
+    }
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&lookup_executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&sample).arg("missing.o").output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&lookup_script)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&sample).arg("missing.o").output().unwrap()
+        };
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("archive member not found"),
+            "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 
 #[test]

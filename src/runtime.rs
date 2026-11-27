@@ -7270,6 +7270,14 @@ impl Runtime {
                 let source = source.as_source()?;
                 Ok(Value::Int(formats::archive_members(source.bytes())?.len() as i64))
             }
+            ("archive_index", [source, member_name]) => {
+                let source = source.as_source()?;
+                let member_name = member_name.as_str()?;
+                let members = formats::archive_members(source.bytes())?;
+                let index = members.iter().position(|member| member.name == member_name)
+                    .ok_or("archive member not found")?;
+                Ok(Value::Int(index as i64))
+            }
             ("archive_name" | "archive_offset_u64" | "archive_size" | "archive_data", [source, index]) => {
                 let source = source.as_source()?;
                 let index = usize::try_from(index.as_int()?).map_err(|_| "archive member index out of range")?;
@@ -9788,6 +9796,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("binary", "sha256") => (&[Type::Any], Str),
         ("formats", "probe") => (&[Source], Format),
         ("formats", "archive_count") => (&[Source], Int),
+        ("formats", "archive_index") => (&[Source, Str], Int),
         ("formats", "archive_name") => (&[Source, Int], Str),
         ("formats", "archive_offset_u64") => (&[Source, Int], UInt),
         ("formats", "archive_size") => (&[Source, Int], Int),
