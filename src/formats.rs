@@ -4079,6 +4079,93 @@ pub fn probe(bytes: &[u8]) -> Result<FormatReport, String> {
     }
 }
 
+pub struct ArchiveMember {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+fn archive_decimal(field: &[u8]) -> Result<usize, String> {
+    let trimmed = field.iter().copied().take_while(|byte| *byte != b' ').collect::<Vec<_>>();
+    if trimmed.is_empty() || trimmed.iter().any(|byte| !byte.is_ascii_digit()) {
+        return Err("invalid archive decimal field".into());
+    }
+    trimmed.into_iter().try_fold(0_usize, |value, digit| {
+        value.checked_mul(10).and_then(|value| value.checked_add((digit - b'0') as usize))
+            .ok_or_else(|| "archive decimal field overflow".into())
+    })
+}
+
+pub fn archive_members(bytes: &[u8]) -> Result<Vec<ArchiveMember>, String> {
+    if bytes.starts_with(b"!<thin>\n") {
+        return Err("thin archives with external members are unsupported".into());
+    }
+    if !bytes.starts_with(b"!<arch>\n") {
+        return Err("not an ar archive".into());
+    }
+    let mut members = Vec::new();
+    let mut names: Option<&[u8]> = None;
+    let mut cursor = 8_usize;
+    while cursor < bytes.len() {
+        let header = bytes.get(cursor..cursor.checked_add(60).ok_or("archive offset overflow")?)
+            .ok_or("truncated archive member header")?;
+        if &header[58..60] != b"`\n" {
+            return Err("invalid archive member header terminator".into());
+        }
+        let size = archive_decimal(&header[48..58])?;
+        let start = cursor.checked_add(60).ok_or("archive offset overflow")?;
+        let end = start.checked_add(size).ok_or("archive member size overflow")?;
+        if end > bytes.len() {
+            return Err("archive member extends beyond captured Source".into());
+        }
+        let raw = header[..16].split(|byte| *byte == b' ').next().unwrap_or(&[]);
+        let mut data_start = start;
+        let name = if raw == b"//" {
+            if size > 16 * 1024 * 1024 { return Err("archive name table exceeds 16 MiB".into()); }
+            names = Some(&bytes[start..end]);
+            None
+        } else if raw == b"/" || raw == b"/SYM64/" || raw.starts_with(b"__.SYMDEF") {
+            None
+        } else if let Some(length) = raw.strip_prefix(b"#1/") {
+            let length = archive_decimal(length)?;
+            if length > size || length > 4096 { return Err("invalid BSD archive member name length".into()); }
+            data_start += length;
+            let name = bytes[start..data_start].split(|byte| *byte == 0).next().unwrap_or(&[]);
+            Some(name)
+        } else if raw.starts_with(b"/") {
+            if !raw[1..].iter().all(u8::is_ascii_digit) {
+                return Err("invalid archive long-name reference".into());
+            }
+            let offset = archive_decimal(&raw[1..])?;
+            let table = names.ok_or("archive long-name table is missing")?;
+            let suffix = table.get(offset..).ok_or("archive long-name offset out of range")?;
+            let length = suffix.iter().position(|byte| *byte == b'\n')
+                .ok_or("unterminated archive long name")?;
+            let name = suffix[..length].strip_suffix(b"/").unwrap_or(&suffix[..length]);
+            if name.len() > 4096 { return Err("archive member name exceeds 4096 bytes".into()); }
+            Some(name)
+        } else {
+            Some(raw.strip_suffix(b"/").unwrap_or(raw))
+        };
+        if let Some(name) = name {
+            if name.is_empty() { return Err("empty archive member name".into()); }
+            if members.len() >= 10_000 { return Err("archive exceeds 10000 members".into()); }
+            let name = String::from_utf8(name.to_vec())
+                .map_err(|_| "invalid archive member name UTF-8")?;
+            members.push(ArchiveMember { name, start: data_start, end });
+        }
+        if size & 1 != 0 {
+            match bytes.get(end) {
+                Some(b'\n') => {}
+                Some(_) => return Err("invalid archive member alignment byte".into()),
+                None => return Err("missing archive member alignment byte".into()),
+            }
+        }
+        cursor = end.checked_add(size & 1).ok_or("archive alignment overflow")?;
+    }
+    Ok(members)
+}
+
 fn span(bytes: &[u8], offset: usize, width: usize) -> Result<&[u8], String> {
     let end = offset.checked_add(width).ok_or("format offset overflow")?;
     bytes

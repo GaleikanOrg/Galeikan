@@ -6258,3 +6258,173 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
     format_memory += sizeof(*field);
     return field;
 }
+
+typedef struct {
+    const uint8_t *name;
+    uint64_t name_size;
+    uint64_t start;
+    uint64_t end;
+} GakArchiveMember;
+
+static int gak_archive_decimal(const uint8_t *text, uint64_t width, uint64_t *result) {
+    uint64_t used = 0, value = 0;
+    while (used < width && text[used] != ' ') {
+        uint8_t digit = text[used++];
+        if (digit < '0' || digit > '9' || value > (UINT64_MAX - (digit - '0')) / 10)
+            return 0;
+        value = value * 10 + digit - '0';
+    }
+    if (!used) return 0;
+    *result = value;
+    return 1;
+}
+
+static int gak_archive_scan(const void *source_pointer, int64_t selected,
+                            GakArchiveMember *member, uint64_t *total) {
+    gak_formats_error = NULL;
+    if (selected < -1) { gak_format_fail("archive member index out of range"); return 0; }
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t length = source->end - source->start;
+    if (length >= 8 && memcmp(bytes, "!<thin>\n", 8) == 0) {
+        gak_format_fail("thin archives with external members are unsupported"); return 0;
+    }
+    if (length < 8 || memcmp(bytes, "!<arch>\n", 8) != 0) {
+        gak_format_fail("not an ar archive"); return 0;
+    }
+    const uint8_t *names = NULL;
+    uint64_t names_size = 0, count = 0, cursor = 8;
+    while (cursor < length) {
+        if (length - cursor < 60) {
+            gak_format_fail("truncated archive member header"); return 0;
+        }
+        const uint8_t *header = bytes + cursor;
+        if (header[58] != '`' || header[59] != '\n') {
+            gak_format_fail("invalid archive member header terminator"); return 0;
+        }
+        uint64_t size;
+        if (!gak_archive_decimal(header + 48, 10, &size)) {
+            gak_format_fail("invalid archive decimal field"); return 0;
+        }
+        uint64_t start = cursor + 60;
+        if (size > length - start) {
+            gak_format_fail("archive member extends beyond captured Source"); return 0;
+        }
+        uint64_t end = start + size, data_start = start;
+        uint64_t name_size = 0;
+        while (name_size < 16 && header[name_size] != ' ') name_size++;
+        const uint8_t *name = header;
+        int include = 1;
+        if (name_size == 2 && memcmp(name, "//", 2) == 0) {
+            if (size > 16u * 1024u * 1024u) {
+                gak_format_fail("archive name table exceeds 16 MiB"); return 0;
+            }
+            names = bytes + start;
+            names_size = size;
+            include = 0;
+        } else if ((name_size == 1 && name[0] == '/') ||
+                   (name_size == 7 && memcmp(name, "/SYM64/", 7) == 0) ||
+                   (name_size >= 9 && memcmp(name, "__.SYMDEF", 9) == 0)) {
+            include = 0;
+        } else if (name_size >= 3 && memcmp(name, "#1/", 3) == 0) {
+            uint64_t width;
+            if (!gak_archive_decimal(name + 3, name_size - 3, &width) ||
+                width > size || width > 4096) {
+                gak_format_fail("invalid BSD archive member name length"); return 0;
+            }
+            name = bytes + start;
+            name_size = width;
+            for (uint64_t byte = 0; byte < width; byte++) {
+                if (name[byte] == 0) { name_size = byte; break; }
+            }
+            data_start += width;
+        } else if (name_size > 1 && name[0] == '/') {
+            uint64_t offset;
+            if (!gak_archive_decimal(name + 1, name_size - 1, &offset)) {
+                gak_format_fail("invalid archive long-name reference"); return 0;
+            }
+            if (!names) {
+                gak_format_fail("archive long-name table is missing"); return 0;
+            }
+            if (offset >= names_size) {
+                gak_format_fail("archive long-name offset out of range"); return 0;
+            }
+            name = names + offset;
+            name_size = 0;
+            while (offset + name_size < names_size && name[name_size] != '\n') name_size++;
+            if (offset + name_size == names_size) {
+                gak_format_fail("unterminated archive long name"); return 0;
+            }
+            if (name_size && name[name_size - 1] == '/') name_size--;
+        } else if (name_size && name[name_size - 1] == '/') {
+            name_size--;
+        }
+        if (include) {
+            if (!name_size) { gak_format_fail("empty archive member name"); return 0; }
+            if (name_size > 4096) {
+                gak_format_fail("archive member name exceeds 4096 bytes"); return 0;
+            }
+            if (!gak_clr_utf8_valid(name, name_size)) {
+                gak_format_fail("invalid archive member name UTF-8"); return 0;
+            }
+            if (count >= 10000) { gak_format_fail("archive exceeds 10000 members"); return 0; }
+            if (selected >= 0 && count == (uint64_t)selected) {
+                *member = (GakArchiveMember){name, name_size, data_start, end};
+            }
+            count++;
+        }
+        if (size & 1) {
+            if (end == length) {
+                gak_format_fail("missing archive member alignment byte"); return 0;
+            }
+            if (bytes[end] != '\n') {
+                gak_format_fail("invalid archive member alignment byte"); return 0;
+            }
+        }
+        cursor = end + (size & 1);
+    }
+    if (selected >= 0 && (uint64_t)selected >= count) {
+        gak_format_fail("archive member index out of range"); return 0;
+    }
+    *total = count;
+    return 1;
+}
+
+int64_t gak_native_formats_archive_count(const void *source) {
+    uint64_t count;
+    if (!gak_archive_scan(source, -1, NULL, &count)) return -1;
+    return (int64_t)count;
+}
+
+void *gak_native_formats_archive_name(const void *source, int64_t index) {
+    if (index < 0) { gak_format_fail("archive member index out of range"); return NULL; }
+    GakArchiveMember member;
+    uint64_t count;
+    if (!gak_archive_scan(source, index, &member, &count)) return NULL;
+    return gak_format_box((const char *)member.name, (size_t)member.name_size);
+}
+
+uint64_t gak_native_formats_archive_number(const void *source, int64_t index, uint64_t part) {
+    if (index < 0) { gak_format_fail("archive member index out of range"); return 0; }
+    GakArchiveMember member;
+    uint64_t count;
+    if (!gak_archive_scan(source, index, &member, &count)) return 0;
+    return part ? member.end - member.start : member.start;
+}
+
+void *gak_native_formats_archive_data(const void *source, int64_t index) {
+    if (index < 0) { gak_format_fail("archive member index out of range"); return NULL; }
+    GakArchiveMember member;
+    uint64_t count;
+    if (!gak_archive_scan(source, index, &member, &count)) return NULL;
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, member.start, member.end, 0, 0);
+}

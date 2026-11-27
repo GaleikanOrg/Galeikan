@@ -1,0 +1,15 @@
+requires { file.read }
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let archive = binary.analyze(cli.arg(0), 16777216)
+let members = formats.archive_count(archive)
+
+print "Archive members:"
+print members
+for index in iter.range(0, members) {
+    print formats.archive_name(archive, index)
+    print formats.archive_size(archive, index)
+}

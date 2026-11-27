@@ -5245,6 +5245,47 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("archive_count", [source]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err("formats.archive_count expects Source".into());
+                }
+                self.uses_formats = true;
+                let ready = self.label();
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_archive_count\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:", self.arg0()).unwrap();
+                return Ok(Scalar::Int);
+            }
+            ("archive_name" | "archive_offset_u64" | "archive_size" | "archive_data", [source, index]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax",
+                    self.arg0(), source_slot * 8, self.arg1()).unwrap();
+                self.uses_formats = true;
+                if matches!(name, "archive_offset_u64" | "archive_size") {
+                    let part = u8::from(name == "archive_size");
+                    writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_archive_number",
+                        self.arg2()).unwrap();
+                    let ready = self.label();
+                    writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(if name == "archive_size" { Scalar::Int } else { Scalar::UInt });
+                }
+                self.code.push_str(if name == "archive_name" {
+                    "    call gak_native_formats_archive_name\n"
+                } else {
+                    "    call gak_native_formats_archive_data\n"
+                });
+                if name == "archive_data" {
+                    return self.formats_range_result();
+                }
+                let ready = self.label();
+                writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::Str);
+            }
             ("load_count", [report]) => {
                 if self.expr(report, scope)? != Scalar::Format {
                     return Err("formats.load_count expects Format".into());

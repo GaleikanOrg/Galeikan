@@ -7266,6 +7266,24 @@ impl Runtime {
                     )?)),
                 })
             }
+            ("archive_count", [source]) => {
+                let source = source.as_source()?;
+                Ok(Value::Int(formats::archive_members(source.bytes())?.len() as i64))
+            }
+            ("archive_name" | "archive_offset_u64" | "archive_size" | "archive_data", [source, index]) => {
+                let source = source.as_source()?;
+                let index = usize::try_from(index.as_int()?).map_err(|_| "archive member index out of range")?;
+                let members = formats::archive_members(source.bytes())?;
+                let member = members.get(index).ok_or("archive member index out of range")?;
+                match name {
+                    "archive_name" => Ok(Value::Str(member.name.clone())),
+                    "archive_offset_u64" => Ok(Value::UInt(member.start as u64)),
+                    "archive_size" => Ok(Value::Int((member.end - member.start) as i64)),
+                    _ => Ok(Value::Source(Arc::new(Source::view(
+                        source.clone(), member.start, member.end,
+                    )?))),
+                }
+            }
             ("probe", [source]) => {
                 let source = source.as_source()?;
                 let report = formats::probe(source.bytes())?;
@@ -9769,6 +9787,11 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("binary", "size") => (&[Type::Any], Int),
         ("binary", "sha256") => (&[Type::Any], Str),
         ("formats", "probe") => (&[Source], Format),
+        ("formats", "archive_count") => (&[Source], Int),
+        ("formats", "archive_name") => (&[Source, Int], Str),
+        ("formats", "archive_offset_u64") => (&[Source, Int], UInt),
+        ("formats", "archive_size") => (&[Source, Int], Int),
+        ("formats", "archive_data") => (&[Source, Int], Source),
         ("formats", "kind" | "endian" | "arch" | "build_id") => (&[Format], Str),
         ("formats", "note_count") => (&[Format], Int),
         ("formats", "note_name") => (&[Format, Int], Str),

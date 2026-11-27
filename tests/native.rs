@@ -10,6 +10,92 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
+    if !gcc_available() { return; }
+    fn append_member(archive: &mut Vec<u8>, name: &[u8], data: &[u8]) {
+        assert!(name.len() <= 16);
+        let mut header = [b' '; 60];
+        header[..name.len()].copy_from_slice(name);
+        let size = data.len().to_string();
+        header[48..48 + size.len()].copy_from_slice(size.as_bytes());
+        header[58..60].copy_from_slice(b"`\n");
+        archive.extend_from_slice(&header);
+        archive.extend_from_slice(data);
+        if data.len() & 1 != 0 { archive.push(b'\n'); }
+    }
+    let mut archive = b"!<arch>\n".to_vec();
+    append_member(&mut archive, b"//", b"very_long_object_member.o/\n");
+    append_member(&mut archive, b"/0", &[0x90, 0xc3]);
+    let bsd_name = b"bsd_long_member.o";
+    let mut bsd_data = bsd_name.to_vec();
+    bsd_data.extend_from_slice(&[0x90, 0xc3]);
+    append_member(&mut archive, format!("#1/{}", bsd_name.len()).as_bytes(), &bsd_data);
+    append_member(&mut archive, b"short.o/", &[0xcc]);
+    let s = Sandbox::new();
+    let sample = s.0.join("sample.a");
+    fs::write(&sample, archive).unwrap();
+    let script = s.write("archive.gak", "requires { file.read }\nimport std.asm\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet archive = binary.analyze(cli.arg(0), 4096)\nlet code = formats.archive_data(archive, 0)\nlet decoded = asm.linear_source(code, 0, 0x1000u64, 64, 2)\nprint formats.archive_count(archive)\nprint formats.archive_name(archive, 0)\nprint formats.archive_size(archive, 0)\nprint bytes.to_hex(binary.extract(code, 0, 2))\nprint asm.mnemonic(asm.at(decoded, 0))\nprint asm.mnemonic(asm.at(decoded, 1))\nprint formats.archive_name(archive, 1)\nprint formats.archive_size(archive, 1)\nprint formats.archive_name(archive, 2)\nprint formats.archive_size(archive, 2)\nprint formats.archive_offset_u64(archive, 2) > 8u64\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let expected = b"3\nvery_long_object_member.o\n2\n90c3\nnop\nret\nbsd_long_member.o\n2\nshort.o\n1\ntrue\n";
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&sample).output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&sample).output().unwrap()
+        };
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let mut oversized = fs::read(&sample).unwrap();
+    oversized[56..66].copy_from_slice(b"9999999999");
+    for (file, contents, message) in [
+        ("thin.a", b"!<thin>\n".as_slice(), "thin archives with external members are unsupported"),
+        ("truncated.a", b"!<arch>\nshort".as_slice(), "truncated archive member header"),
+        ("oversized.a", oversized.as_slice(), "archive member extends beyond captured Source"),
+    ] {
+        let invalid = s.0.join(file);
+        fs::write(&invalid, contents).unwrap();
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&invalid).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&invalid).output().unwrap()
+            };
+            assert!(!output.status.success(), "{file}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(message),
+                "{file}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+    let index_script = s.write("archive-index.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet archive = binary.analyze(cli.arg(0), 4096)\nlet index = cli.int(1)\nprint formats.archive_name(archive, index)\n");
+    let built = s.compile(&index_script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let index_executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for index in ["-1", "3"] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&index_executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&index_script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            };
+            assert!(!output.status.success(), "{index}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("archive member index out of range"),
+                "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
     if !gcc_available() { return; }
     let s = Sandbox::new();
