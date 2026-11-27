@@ -6,7 +6,7 @@ This is a development snapshot, not a release compatibility promise. Run from th
 galeikan check path/to/example.gak --native
 ```
 
-On the current tree, 91 of 103 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. Twelve do not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
+On the current tree, 92 of 104 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. Twelve do not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
 
 | Gap | Examples | Work needed |
 | --- | --- | --- |
@@ -14,6 +14,6 @@ On the current tree, 91 of 103 `.gak`/`.gaks` files under `examples/` pass this 
 | Python call result needs an explicit native scalar type | `python_state.gak`, `python_bytes.gak`, `python_bridge.gak` | Define typed Python interoperability for call results and module values; test state, errors, and bytes in all engines. |
 | Package dependency cannot resolve when checked as a standalone file | `package_demo/vendor/signatures/main.gak` | Check this module in its package/project context; it is not evidence of a code-generation failure. |
 
-For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 103-file scan should be repeated before claiming complete native example coverage.
+For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 104-file scan should be repeated before claiming complete native example coverage.
 
 Typed arithmetic now propagates its expected result type into imported Python values and calls. For example, `let score: i64 = baseline + 2` can compile when `baseline` comes from `from py.helper import threshold as baseline`. A Python call used directly in `print` still needs a typed binding first.

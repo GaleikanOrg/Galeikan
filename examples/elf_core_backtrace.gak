@@ -1,0 +1,48 @@
+# Walk saved x86-64 frame pointers in a Linux ELF core dump.
+# Run with: galeikan run examples/elf_core_backtrace.gak --allow-read <directory> -- <core-file>
+# Addresses are candidates: optimized code may omit frame pointers or use a different ABI.
+requires { file.read }
+
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+import std.result
+
+fn frame_bytes(report: Format, address: u64) -> Result<Source> {
+    return formats.va_u64(report, address, 16)
+}
+
+let report: Format = formats.probe(binary.analyze(cli.arg(0), 536870912))
+let total = formats.core_thread_count(report)
+let shown = if total < 64 { total } else { 64 }
+print "Saved frame-pointer backtraces"
+for index in iter.range(shown) {
+    print formats.core_thread_pid(report, index)
+    print formats.core_thread_register_u64(report, index, "rip")
+    var frame: u64 = formats.core_thread_register_u64(report, index, "rbp")
+    var depth: i64 = 0
+    while depth < 32 and frame != 0u64 {
+        if frame % 8u64 != 0u64 {
+            print "unaligned frame pointer"
+            break
+        }
+        if result.is_error(frame_bytes(report, frame)) {
+            print "frame bytes unavailable"
+            break
+        }
+        let words: Source = formats.va_u64(report, frame, 16)
+        let previous: u64 = binary.value_u64(binary.deep(words, 0, "u64le"))
+        let return_address: u64 = binary.value_u64(binary.deep(words, 8, "u64le"))
+        print return_address
+        if previous == 0u64 {
+            break
+        }
+        if previous <= frame or previous - frame > 16777216u64 {
+            print "invalid frame chain"
+            break
+        }
+        frame = previous
+        depth = depth + 1
+    }
+}

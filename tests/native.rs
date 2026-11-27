@@ -7725,7 +7725,8 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
         record.extend_from_slice(&descriptor);
         record
     };
-    let first = note(1234, 11, 0x400040, 0x7fff0000);
+    let mut first = note(1234, 11, 0x400040, 0x7fff0000);
+    first[20 + 112 + 4 * 8..20 + 112 + 5 * 8].copy_from_slice(&0x7fff0000_u64.to_le_bytes());
     let second = note(1235, 0, 0x400080, 0x7fff1000);
     let mut bytes = vec![0_u8; 0x500];
     bytes[..4].copy_from_slice(b"\x7fELF");
@@ -7736,7 +7737,7 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
     bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
     bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
     bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
-    bytes[56..58].copy_from_slice(&2_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&3_u16.to_le_bytes());
     bytes[64..68].copy_from_slice(&4_u32.to_le_bytes());
     bytes[72..80].copy_from_slice(&0x100_u64.to_le_bytes());
     let note_size = (first.len() + second.len()) as u64;
@@ -7749,9 +7750,17 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
     bytes[152..160].copy_from_slice(&32_u64.to_le_bytes());
     bytes[160..168].copy_from_slice(&32_u64.to_le_bytes());
     bytes[168..172].copy_from_slice(&5_u32.to_le_bytes());
+    bytes[176..180].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[180..184].copy_from_slice(&6_u32.to_le_bytes());
+    bytes[184..192].copy_from_slice(&0x440_u64.to_le_bytes());
+    bytes[192..200].copy_from_slice(&0x7fff0000_u64.to_le_bytes());
+    bytes[200..208].copy_from_slice(&0x7fff0000_u64.to_le_bytes());
+    bytes[208..216].copy_from_slice(&32_u64.to_le_bytes());
+    bytes[216..224].copy_from_slice(&32_u64.to_le_bytes());
     bytes[0x100..0x100 + first.len()].copy_from_slice(&first);
     bytes[0x100 + first.len()..0x100 + first.len() + second.len()].copy_from_slice(&second);
     bytes[0x400] = 0x90;
+    bytes[0x448..0x450].copy_from_slice(&0x400080_u64.to_le_bytes());
     let file = s.0.join("core.elf");
     let script = s.write("core-threads.gak", "requires { file.read }\nimport std.binary\nimport std.formats\nlet report = formats.probe(binary.analyze(\"core.elf\", 4096))\nprint formats.core_thread_count(report)\nprint formats.core_thread_pid(report, 0)\nprint formats.core_thread_signal(report, 0)\nprint formats.core_thread_register_u64(report, 0, \"rip\")\nprint formats.core_thread_register_u64(report, 1, \"rsp\")\nprint formats.core_thread_pid(report, 1)\n");
     let built = s.compile(&script);
@@ -7797,6 +7806,36 @@ fn elf_core_thread_registers_match_ast_vm_and_native() {
     let output = String::from_utf8(ast.stdout).unwrap();
     assert!(output.contains("nop\n"), "{output}");
     assert!(output.contains("instruction bytes unavailable\n"), "{output}");
+
+    let backtrace = s.write("core-backtrace.gak", include_str!("../examples/elf_core_backtrace.gak"));
+    let built = s.compile(&backtrace);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("run").arg(&backtrace).args(["--engine", engine, "--allow-read"])
+        .arg(&s.0).arg("--").arg(&file).output().unwrap();
+    let ast = run("ast");
+    let vm = run("vm");
+    let native = Command::new(&executable).arg("--allow-read").arg(&s.0)
+        .arg("--").arg(&file).output().unwrap();
+    assert!(ast.status.success(), "{}", String::from_utf8_lossy(&ast.stderr));
+    assert_eq!(ast.stdout, vm.stdout);
+    assert_eq!(ast.stdout, native.stdout);
+    assert_eq!(ast.stdout, b"Saved frame-pointer backtraces\n1234\n4194368\n4194432\n1235\n4194432\n");
+    for (name, variant, expected) in [
+        ("cycle", { let mut v = bytes.clone(); v[0x440..0x448].copy_from_slice(&0x7fff0000_u64.to_le_bytes()); v }, "invalid frame chain\n"),
+        ("missing bytes", { let mut v = bytes.clone(); v[208..216].copy_from_slice(&8_u64.to_le_bytes()); v }, "frame bytes unavailable\n"),
+    ] {
+        fs::write(&file, variant).unwrap();
+        let ast = run("ast");
+        let vm = run("vm");
+        let native = Command::new(&executable).arg("--allow-read").arg(&s.0)
+            .arg("--").arg(&file).output().unwrap();
+        assert!(ast.status.success(), "{name}: {}", String::from_utf8_lossy(&ast.stderr));
+        assert_eq!(ast.stdout, vm.stdout, "{name}");
+        assert_eq!(ast.stdout, native.stdout, "{name}");
+        assert!(String::from_utf8_lossy(&ast.stdout).contains(expected), "{name}");
+    }
 }
 
 #[test]
