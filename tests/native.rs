@@ -2839,6 +2839,33 @@ fn native_python_module_hash_and_result_types_are_checked() {
 }
 
 #[test]
+fn native_python_values_in_typed_arithmetic_match_ast_and_vm() {
+    if !gcc_available() || !python_available() { return; }
+    let s = Sandbox::new();
+    s.write("helper.py", "threshold = 41\ndef bump():\n    global threshold\n    threshold += 1\n    return threshold\n");
+    let script = s.write("arithmetic.gak", "requires { python.exec }\nfrom py.helper import threshold as baseline, bump\nlet x: i64 = baseline + 2\nlet y: i64 = bump() + 2\nlet z: i64 = 1 + baseline\nprint x\nprint y\nprint z\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut outputs = Vec::new();
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        outputs.push(output.stdout);
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(outputs[0], b"43\n44\n43\n");
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], native.stdout);
+}
+
+#[test]
 fn native_python_rechecks_cached_module_after_file_changes() {
     if !gcc_available() || !python_available() {
         return;

@@ -2305,6 +2305,12 @@ impl Codegen {
                         );
                     }
                 }
+                ExprKind::Binary(left, op, right)
+                    if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+                        | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::Ushr) =>
+                {
+                    return self.binary(left, *op, right, scope, Some(expected));
+                }
                 _ => {}
             }
         }
@@ -9653,7 +9659,7 @@ impl Codegen {
                 writeln!(self.code, "{end}:").unwrap();
                 Ok(Scalar::Bool)
             }
-            ExprKind::Binary(left, op, right) => self.binary(left, *op, right, scope),
+            ExprKind::Binary(left, op, right) => self.binary(left, *op, right, scope, None),
             ExprKind::If(condition, yes, no) => {
                 if self.expr(condition, scope)? != Scalar::Bool {
                     return Err("if condition must be bool".into());
@@ -9782,11 +9788,12 @@ impl Codegen {
         op: Op,
         right: &Expr,
         scope: &HashMap<String, Binding>,
+        expected: Option<Scalar>,
     ) -> Result<Scalar, String> {
-        let left_kind = self.expr(left, scope)?;
+        let left_kind = self.expr_expected(left, scope, expected)?;
         let left_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
-        let right_kind = self.expr(right, scope)?;
+        let right_kind = self.expr_expected(right, scope, Some(left_kind))?;
         writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]", left_slot * 8).unwrap();
         if left_kind != right_kind
             || matches!(left_kind, Scalar::Record(_))
