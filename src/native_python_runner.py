@@ -116,7 +116,35 @@ def encode_scalar(value, expected):
     raise TypeError("Python result does not match the declared Galeikan type")
 
 
+def infer_result_type(value):
+    if type(value) is bool:
+        return b"b"
+    if type(value) is U64:
+        return b"u"
+    if type(value) is int:
+        if -(2**63) <= value < 2**63:
+            return b"i"
+        if 0 <= value < 2**64:
+            return b"u"
+    if type(value) is str:
+        return b"s"
+    if type(value) is bytes:
+        return b"x"
+    if type(value) is list:
+        if len(value) > 100_000:
+            raise ValueError("Python list result exceeds 100000 items")
+        if not value:
+            return b"I"
+        first = infer_result_type(value[0])
+        if first not in SCALARS or any(infer_result_type(item) != first for item in value[1:]):
+            raise TypeError("Python result must be a homogeneous scalar list")
+        return first.upper()
+    raise TypeError("Python result cannot be represented in Galeikan")
+
+
 def encode_result(value, expected):
+    if expected == b"a":
+        expected = infer_result_type(value)
     if len(expected) != 1 or expected[0] not in SCALARS + LISTS:
         raise ValueError("invalid native result type")
     if expected[0] in LISTS:

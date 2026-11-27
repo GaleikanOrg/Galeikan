@@ -2454,6 +2454,70 @@ fn bounded_output(command: &mut Command, timeout: Duration) -> Output {
 }
 
 #[test]
+fn native_python_direct_print_infers_supported_result_types() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "count = 7\nname = 'Galeikan'\ndef positive():\n    return 42\ndef enabled():\n    return True\ndef payload():\n    return b'GAK'\ndef labels():\n    return ['one', 'two']\ndef unsupported():\n    return {'key': 1}\n",
+    );
+    let script = s.write(
+        "main.gak",
+        "requires { python.exec }\nimport py.helper\nprint helper.count\nprint helper.name\nprint helper.positive()\nprint helper.enabled()\nprint helper.payload()\nprint helper.labels()\n",
+    );
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(native.stdout, output.stdout, "{engine}");
+    }
+    let unsupported = s.write(
+        "unsupported.gak",
+        "requires { python.exec }\nimport py.helper\nprint helper.unsupported()\n",
+    );
+    let built = s.compile(&unsupported);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let failed = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot be represented in Galeikan"));
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;

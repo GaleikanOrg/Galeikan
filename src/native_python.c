@@ -145,7 +145,7 @@ static uint64_t gak_py_length(const uint8_t *box) {
 void *gak_python_request_new(const uint8_t *module, const uint8_t *digest,
                              const uint8_t *function, uint64_t expected) {
     gak_python_error = NULL;
-    if (expected < 1 || expected > 11) {
+    if (expected < 1 || expected > 12) {
         gak_py_fail("invalid native Python result type");
         return NULL;
     }
@@ -192,8 +192,16 @@ static char gak_py_kind(uint64_t kind) {
         case 9: return 'S';
         case 10: return 'X';
         case 11: return 'v';
+        case 12: return 'a';
         default: return 0;
     }
+}
+
+static uint64_t gak_py_type_from_kind(char kind) {
+    for (uint64_t type = 1; type <= 10; type++) {
+        if (gak_py_kind(type) == kind) return type;
+    }
+    return 0;
 }
 
 static int gak_py_append_u32(char *buffer, size_t *used, uint32_t value) {
@@ -660,6 +668,13 @@ static GakPythonResult *gak_py_decode(char *response, size_t size, uint64_t expe
         return NULL;
     }
     char kind = response[2];
+    if (expected == 12) {
+        expected = gak_py_type_from_kind(kind);
+        if (!expected) {
+            gak_py_fail("unsupported dynamic Python result type");
+            return NULL;
+        }
+    }
     if (kind != gak_py_kind(expected) && !(expected == 2 && kind == 'i')) {
         gak_py_fail("Python result does not match the declared Galeikan type");
         return NULL;

@@ -116,7 +116,7 @@ galeikan run examples/interop/main.gak --allow-python python
 galeikan run examples/interop/main.gak --allow-python python3
 ```
 
-The example prints `44`. The bridge exchanges bounded typed values (`i64`, `u64`, `bool`, strings, bytes, and homogeneous lists); it does not embed CPython or pass arbitrary Python objects. Supported native Galeikan programs can use the process bridge too, provided Python and the imported `.py` files are present in their expected relative locations. Python can call Galeikan functions through the optional [`galeikan_bridge`](python/galeikan_bridge/) package, including a persistent session for repeated calls.
+The example prints `44`. The bridge exchanges bounded typed values (`i64`, `u64`, `bool`, strings, bytes, and homogeneous lists); it does not embed CPython or pass arbitrary Python objects. Supported native Galeikan programs can use the process bridge too, provided Python and the imported `.py` files are present in their expected relative locations. Direct `print helper.value` and `print helper.call()` infer supported Python result types in native programs; stored results still need a Galeikan type annotation. Python can call Galeikan functions through the optional [`galeikan_bridge`](python/galeikan_bridge/) package, including a persistent session for repeated calls.
 
 ## Explicit effects and research boundaries
 

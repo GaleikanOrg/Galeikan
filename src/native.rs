@@ -826,6 +826,8 @@ enum PythonRequestKind {
     Call,
     Get,
     Discard,
+    CallDynamic,
+    GetDynamic,
 }
 
 struct Codegen {
@@ -2217,10 +2219,10 @@ impl Codegen {
         expected: Scalar,
         request: PythonRequestKind,
     ) -> Result<Scalar, String> {
-        let tag = if request == PythonRequestKind::Discard {
-            11
-        } else {
-            Self::python_kind(expected)?
+        let tag = match request {
+            PythonRequestKind::Discard => 11,
+            PythonRequestKind::CallDynamic | PythonRequestKind::GetDynamic => 12,
+            _ => Self::python_kind(expected)?,
         };
         if args.len() > 64 {
             return Err("native Python call exceeds 64 arguments".into());
@@ -2235,7 +2237,7 @@ impl Codegen {
         writeln!(self.code, "    lea {}, [rip+{digest_label}]", self.arg1()).unwrap();
         writeln!(self.code, "    lea {}, [rip+{function_label}]", self.arg2()).unwrap();
         writeln!(self.code, "    mov {}, {tag}", self.arg3()).unwrap();
-        self.code.push_str(if request == PythonRequestKind::Get {
+        self.code.push_str(if matches!(request, PythonRequestKind::Get | PythonRequestKind::GetDynamic) {
             "    call gak_python_request_get\n"
         } else {
             "    call gak_python_request_new\n"
@@ -2271,7 +2273,7 @@ impl Codegen {
         .unwrap();
         self.code.push_str("    call gak_native_python_call\n");
         self.python_check();
-        if request != PythonRequestKind::Discard {
+        if !matches!(request, PythonRequestKind::Discard | PythonRequestKind::CallDynamic | PythonRequestKind::GetDynamic) {
             self.code.push_str("    mov rax, QWORD PTR [rax+8]\n");
         }
         Ok(expected)
@@ -2377,9 +2379,47 @@ impl Codegen {
     }
 
     fn print(&mut self, expr: &Expr, scope: &HashMap<String, Binding>) -> Result<(), String> {
+        match &expr.kind {
+            ExprKind::Call(name, args) => {
+                if let Some(import) = self.python_import(name) {
+                    self.python_call(&import, args, scope, Scalar::Bool, PythonRequestKind::CallDynamic)?;
+                    self.print_python_dynamic()?;
+                    return self.write_const("\n");
+                }
+            }
+            ExprKind::Var(name) => {
+                if let Some(import) = self.python_import(name) {
+                    self.python_call(&import, &[], scope, Scalar::Bool, PythonRequestKind::GetDynamic)?;
+                    self.print_python_dynamic()?;
+                    return self.write_const("\n");
+                }
+            }
+            _ => {}
+        }
         let kind = self.expr(expr, scope)?;
         self.print_value(kind, 0)?;
         self.write_const("\n")
+    }
+
+    fn print_python_dynamic(&mut self) -> Result<(), String> {
+        let result_slot = self.reserve_slot()?;
+        writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", result_slot * 8).unwrap();
+        let done = self.label();
+        for (tag, kind) in [
+            (1, Scalar::Int), (2, Scalar::UInt), (3, Scalar::Bool),
+            (4, Scalar::Str), (5, Scalar::Bytes), (6, Scalar::ListInt),
+            (7, Scalar::ListUInt), (8, Scalar::ListBool),
+            (9, Scalar::ListStr), (10, Scalar::ListBytes),
+        ] {
+            let next = self.label();
+            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    cmp QWORD PTR [r10], {tag}\n    jne {next}\n    mov rax, QWORD PTR [r10+8]", result_slot * 8).unwrap();
+            self.print_value(kind, 0)?;
+            writeln!(self.code, "    jmp {done}\n{next}:").unwrap();
+        }
+        let unsupported = self.literal("unsupported dynamic Python result type")?;
+        writeln!(self.code, "    lea rax, [rip+{unsupported}]\n    jmp gak_python_error_dynamic").unwrap();
+        writeln!(self.code, "{done}:").unwrap();
+        Ok(())
     }
 
     fn discard_call(
