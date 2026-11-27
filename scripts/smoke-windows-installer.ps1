@@ -195,7 +195,7 @@ if ($bundleAssociation -ne 'Galeikan.Bundle' -or
 }
 $productName = (Get-Item -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Galeikan').GetValue('DisplayName')
 if ($productName -ne $expectedProductName) { throw 'Installed product name is not Galeikan' }
-$docNames = @('quickstart.md', 'technical.md', 'faq.md', 'release-notes-preview4.md')
+$docNames = @('quickstart.md', 'technical.md', 'native-coverage.md', 'technical-preview4.md', 'technical-review-preview3.md', 'faq.md', 'release-notes-preview4.md')
 foreach ($name in $docNames) {
     $installedDoc = Join-Path $smokeRoot "docs\$name"
     $sourceDoc = Join-Path $projectRoot "packaging\docs\$name"

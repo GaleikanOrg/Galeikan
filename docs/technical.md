@@ -1,6 +1,6 @@
 # Galeikan technical reference
 
-This reference describes the **current Galeikan development tree after 0.1.0 Preview 4**. New functions here are not necessarily present in the downloadable Preview 4 packages. The [packaged Preview 4 reference](../packaging/docs/technical.md) records that release; the [Preview 3 technical review](technical-review-preview3.md) is retained as an earlier archive. This remains a development API rather than a stable contract.
+This reference describes the **current Galeikan development tree after 0.1.0 Preview 4**. New functions here are not necessarily present in the downloadable Preview 4 packages. The [Preview 4 reference](../packaging/docs/technical-preview4.md) records that release; the [Preview 3 technical review](technical-review-preview3.md) is retained as an earlier archive. This remains a development API rather than a stable contract.
 
 Use this page to find current functions by module, learn what each group returns, and identify permission requirements. Each function group below gives its present purpose; a name in this reference does not imply that every execution engine supports every argument form. Test the exact source on the intended engine and platform.
 
