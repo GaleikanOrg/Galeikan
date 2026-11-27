@@ -341,6 +341,8 @@ const CATCHABLE_RESULT_ERRORS: &[(&str, &str)] = &[
     ("gak_binary_length_negative", "length must not be negative"),
     ("gak_binary_range_overflow", "range overflow"),
     ("gak_binary_out_of_bounds", "out of bounds"),
+    ("gak_glibc_chunk_truncated", "glibc chunk is truncated"),
+    ("gak_glibc_chunk_invalid_size", "invalid glibc chunk size"),
     ("gak_crc32_seed_range", "crc32 previous value exceeds u32"),
     ("gak_entropy_window_range", "entropy window must be between 1 and 4096"),
     ("gak_entropy_step_range", "entropy step must be between 1 and 4096"),
@@ -7543,6 +7545,23 @@ impl Codegen {
         }
         match (name, args) {
             ("from_hex", _) => self.bytes_call("from_hex", args, scope),
+            ("glibc_chunk_size" | "glibc_chunk_flags" | "glibc_chunk_prev_size_u64", [source, offset]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("binary.{name} expects Source"));
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(offset, scope)? != Scalar::Int {
+                    return Err(format!("binary.{name} offset must be i64"));
+                }
+                writeln!(self.code, "    test rax, rax\n    js gak_binary_offset_negative\n    mov r11, QWORD PTR [rbp-{}]\n    mov r10, QWORD PTR [r11+24]\n    sub r10, QWORD PTR [r11+16]\n    cmp rax, r10\n    ja gak_binary_out_of_bounds\n    sub r10, rax\n    cmp r10, 16\n    jb gak_glibc_chunk_truncated\n    add rax, QWORD PTR [r11+16]\n    mov r11, QWORD PTR [r11]\n    lea r11, [r11+rax+8]\n    mov rdx, QWORD PTR [r11+8]\n    mov r8, rdx\n    and r8, -8\n    cmp r8, 32\n    jb gak_glibc_chunk_invalid_size\n    test r8, 15\n    jnz gak_glibc_chunk_invalid_size\n    cmp r8, r10\n    ja gak_glibc_chunk_truncated", source_slot * 8).unwrap();
+                match name {
+                    "glibc_chunk_size" => self.code.push_str("    mov rax, r8\n"),
+                    "glibc_chunk_flags" => self.code.push_str("    mov rax, rdx\n    and rax, 7\n"),
+                    _ => self.code.push_str("    mov rax, QWORD PTR [r11]\n"),
+                }
+                Ok(if name == "glibc_chunk_prev_size_u64" { Scalar::UInt } else { Scalar::Int })
+            }
             ("analyze", [path, max_bytes]) => {
                 if self.expr(path, scope)? != Scalar::Str {
                     return Err("binary.analyze path must be str".into());
@@ -9971,6 +9990,7 @@ impl Codegen {
             writeln!(out, "    .long 0x{value:08x}").unwrap();
         }
         out.push_str("gak_binary_offset_negative_msg: .ascii \"offset must not be negative\\n\"\ngak_binary_offset_negative_msg_end:\ngak_binary_length_negative_msg: .ascii \"length must not be negative\\n\"\ngak_binary_length_negative_msg_end:\ngak_binary_range_overflow_msg: .ascii \"range overflow\\n\"\ngak_binary_range_overflow_msg_end:\ngak_binary_out_of_bounds_msg: .ascii \"out of bounds\\n\"\ngak_binary_out_of_bounds_msg_end:\ngak_binary_unknown_decoder_msg: .ascii \"unknown decoder\\n\"\ngak_binary_unknown_decoder_msg_end:\ngak_hexdump_limit_msg: .ascii \"hexdump length exceeds 4096 bytes\\n\"\ngak_hexdump_limit_msg_end:\ngak_observation_value_range_msg: .ascii \"Observation value does not fit i64\\n\"\ngak_observation_value_range_msg_end:\ngak_observation_limit_msg: .ascii \"native Observation memory exceeds 64 MiB\\n\"\ngak_observation_limit_msg_end:\n");
+        out.push_str("gak_glibc_chunk_truncated_msg: .ascii \"glibc chunk is truncated\\n\"\ngak_glibc_chunk_truncated_msg_end:\ngak_glibc_chunk_invalid_size_msg: .ascii \"invalid glibc chunk size\\n\"\ngak_glibc_chunk_invalid_size_msg_end:\n");
         out.push_str("gak_crc32_seed_range_msg: .ascii \"crc32 previous value exceeds u32\\n\"\ngak_crc32_seed_range_msg_end:\n");
         out.push_str("gak_entropy_window_range_msg: .ascii \"entropy window must be between 1 and 4096\\n\"\ngak_entropy_window_range_msg_end:\ngak_entropy_step_range_msg: .ascii \"entropy step must be between 1 and 4096\\n\"\ngak_entropy_step_range_msg_end:\ngak_entropy_windows_limit_msg: .ascii \"too many entropy windows\\n\"\ngak_entropy_windows_limit_msg_end:\n");
         for (label, message) in [
@@ -11165,6 +11185,8 @@ gak_cli_utf8_done:
             ),
             ("gak_binary_range_overflow", "gak_binary_range_overflow_msg"),
             ("gak_binary_out_of_bounds", "gak_binary_out_of_bounds_msg"),
+            ("gak_glibc_chunk_truncated", "gak_glibc_chunk_truncated_msg"),
+            ("gak_glibc_chunk_invalid_size", "gak_glibc_chunk_invalid_size_msg"),
             ("gak_crc32_seed_range", "gak_crc32_seed_range_msg"),
             ("gak_entropy_window_range", "gak_entropy_window_range_msg"),
             ("gak_entropy_step_range", "gak_entropy_step_range_msg"),

@@ -11454,6 +11454,38 @@ print message(missing())
 }
 
 #[test]
+fn native_glibc_chunk_headers_match_ast_and_vm() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let mut valid = vec![0_u8; 48];
+    let previous_size = 0xf122_3344_5566_7788_u64;
+    valid[..8].copy_from_slice(&previous_size.to_le_bytes());
+    valid[8..16].copy_from_slice(&0x31_u64.to_le_bytes());
+    let mut invalid = valid.clone();
+    invalid[8..16].copy_from_slice(&0x29_u64.to_le_bytes());
+    let mut truncated = valid.clone();
+    truncated[8..16].copy_from_slice(&0x61_u64.to_le_bytes());
+    let encode = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let source = format!("import std.binary\nimport std.result\nfn size(source: Source) -> Result<i64> {{\n    return binary.glibc_chunk_size(source, 0)\n}}\nlet valid = binary.snapshot(binary.from_hex(\"{}\"))\nlet invalid = binary.snapshot(binary.from_hex(\"{}\"))\nlet truncated = binary.snapshot(binary.from_hex(\"{}\"))\nprint binary.glibc_chunk_size(valid, 0)\nprint binary.glibc_chunk_flags(valid, 0)\nprint binary.glibc_chunk_prev_size_u64(valid, 0)\nprint result.is_error(size(invalid))\nprint result.message(size(invalid))\nprint result.is_error(size(truncated))\nprint result.message(size(truncated))\n", encode(&valid), encode(&invalid), encode(&truncated));
+    let script = s.write("glibc.gak", &source);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("run").arg(&script).args(["--engine", engine]).output().unwrap();
+    let ast = run("ast");
+    let vm = run("vm");
+    let native = Command::new(&executable).output().unwrap();
+    assert!(ast.status.success(), "{}", String::from_utf8_lossy(&ast.stderr));
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(ast.stdout, vm.stdout);
+    assert_eq!(ast.stdout, native.stdout);
+    let expected = format!("48\n1\n{previous_size}\ntrue\ninvalid glibc chunk size\ntrue\nglibc chunk is truncated\n");
+    assert_eq!(ast.stdout, expected.as_bytes());
+}
+
+#[test]
 fn native_binary_deep_matches_vm_for_decoders_and_observations() {
     if !gcc_available() {
         return;

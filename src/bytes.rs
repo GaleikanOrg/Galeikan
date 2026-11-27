@@ -2,6 +2,29 @@ use std::fmt::Write as _;
 
 pub const MAX_BYTES_VALUE: usize = 1024 * 1024;
 
+/// Parse a complete 64-bit little-endian glibc malloc chunk in a captured Source.
+/// The low three size bits are metadata, not allocation-state proof.
+pub fn glibc_chunk(bytes: &[u8], offset: i64) -> Result<(i64, i64, u64), String> {
+    let offset = usize::try_from(offset).map_err(|_| "offset must not be negative")?;
+    if offset > bytes.len() {
+        return Err("out of bounds".into());
+    }
+    let remaining = bytes.len() - offset;
+    if remaining < 16 {
+        return Err("glibc chunk is truncated".into());
+    }
+    let previous_size = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+    let raw_size = u64::from_le_bytes(bytes[offset + 8..offset + 16].try_into().unwrap());
+    let size = raw_size & !7;
+    if size < 32 || size & 15 != 0 {
+        return Err("invalid glibc chunk size".into());
+    }
+    if size > remaining as u64 {
+        return Err("glibc chunk is truncated".into());
+    }
+    Ok((size as i64, (raw_size & 7) as i64, previous_size))
+}
+
 pub fn histogram(bytes: &[u8]) -> [u64; 256] {
     let mut counts = [0_u64; 256];
     for &byte in bytes {

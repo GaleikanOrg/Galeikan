@@ -5280,6 +5280,15 @@ impl Runtime {
 
     fn binary(&self, module: &Rc<Module>, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
+            ("glibc_chunk_size" | "glibc_chunk_flags" | "glibc_chunk_prev_size_u64", [source, offset]) => {
+                let source = source.as_source()?;
+                let (size, flags, previous_size) = bytes::glibc_chunk(source.bytes(), offset.as_int()?)?;
+                Ok(match name {
+                    "glibc_chunk_size" => Value::Int(size),
+                    "glibc_chunk_flags" => Value::Int(flags),
+                    _ => Value::UInt(previous_size),
+                })
+            }
             ("find" | "contains", [source, needle]) => {
                 let source = source.as_source()?;
                 let found = bytes::find(source.bytes(), needle.as_request_bytes()?)?;
@@ -9695,6 +9704,8 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("binary", "from_hex") => (&[Str], Bytes),
         ("binary", "snapshot") => (&[Bytes], Source),
         ("binary", "deep") => (&[Source, Int, Str], Observation),
+        ("binary", "glibc_chunk_size" | "glibc_chunk_flags") => (&[Source, Int], Int),
+        ("binary", "glibc_chunk_prev_size_u64") => (&[Source, Int], UInt),
         ("binary", "bits") => (&[Source, Int, Int, Str], UInt),
         ("binary", "signed_bits") => (&[Source, Int, Int, Str], Int),
         ("binary", "patch_bits") => (&[Source, Int, Int, UInt, Str], Source),
