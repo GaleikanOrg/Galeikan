@@ -4401,7 +4401,7 @@ impl Runtime {
                 Some(Import::Formats) => standard_call("formats", function, args),
                 Some(Import::Cli) => standard_call("cli", function, args),
                 Some(Import::Net) => {
-                    if matches!(function, "exchange" | "datagram" | "fetch" | "request") {
+                    if matches!(function, "exchange" | "datagram" | "fetch" | "request" | "probe") {
                         self.check_effect(module, "net.connect")?;
                     }
                     standard_call("net", function, args)
@@ -6398,7 +6398,7 @@ impl Runtime {
 
     fn net(&self, module: &Rc<Module>, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
-            ("resolve", [host, port, timeout_ms]) => {
+            ("resolve" | "probe", [host, port, timeout_ms]) => {
                 self.check_effect(module, "net.connect")?;
                 let host = host.as_str()?;
                 if host.is_empty() || host.len() > 255 || host.contains('\0') {
@@ -6414,8 +6414,12 @@ impl Runtime {
                 if !(1..=MAX_NET_TIMEOUT_MS).contains(&timeout_ms) {
                     return Err(format!("timeout_ms must be between 1 and {MAX_NET_TIMEOUT_MS}"));
                 }
-                make_list(net::resolve(host, port, Duration::from_millis(timeout_ms as u64))?
-                    .into_iter().map(Value::Str).collect())
+                if name == "probe" {
+                    Ok(Value::Str(net::probe(host, port, Duration::from_millis(timeout_ms as u64))?.to_string()))
+                } else {
+                    make_list(net::resolve(host, port, Duration::from_millis(timeout_ms as u64))?
+                        .into_iter().map(Value::Str).collect())
+                }
             }
             ("request", [method, url, headers, body, max_bytes, timeout_ms]) => {
                 self.check_effect(module, "net.connect")?;
@@ -9911,6 +9915,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("cli", "int") => (&[Int], Int),
         ("net", "exchange" | "datagram") => (&[Str, Int, Type::Any, Int, Int], Source),
         ("net", "resolve") => (&[Str, Int, Int], Type::List(Some(ResultKind::Str))),
+        ("net", "probe") => (&[Str, Int, Int], Str),
         ("net", "fetch") => (&[Str, Int, Int], Source),
         ("net", "request") => (
             &[

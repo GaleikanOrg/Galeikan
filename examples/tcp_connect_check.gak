@@ -1,0 +1,8 @@
+# Check one explicitly authorized TCP endpoint without sending application data.
+# galeikan run examples/tcp_connect_check.gak --allow-connect <host:port> -- <host> <port>
+requires { net.connect }
+
+import std.cli
+import std.net
+
+print net.probe(cli.arg(0), cli.int(1), 10000)

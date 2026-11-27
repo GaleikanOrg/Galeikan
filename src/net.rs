@@ -281,6 +281,29 @@ pub fn resolve(host: &str, port: u16, timeout: Duration) -> Result<Vec<String>, 
     Ok(endpoints)
 }
 
+/// Establish and immediately close a TCP connection without sending application data.
+pub fn probe(host: &str, port: u16, timeout: Duration) -> Result<SocketAddr, String> {
+    let address = authority(host, port);
+    let deadline = Instant::now() + timeout;
+    let addrs = resolve_address(address.clone(), deadline, "TCP probe timed out")?;
+    let mut last_error = None;
+    for addr in addrs {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("TCP probe timed out".into());
+        }
+        match TcpStream::connect_timeout(&addr, left) {
+            Ok(stream) => return stream.peer_addr()
+                .map_err(|error| format!("TCP peer address unavailable: {error}")),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(match last_error {
+        Some(error) => format!("TCP connect failed: {error}"),
+        None => format!("no address resolved for {address}"),
+    })
+}
+
 pub fn exchange(
     host: &str,
     port: u16,

@@ -956,6 +956,131 @@ uint64_t *gak_native_net_resolve(const uint8_t *host_box, int64_t port,
     return list->values;
 }
 
+uint8_t *gak_native_net_probe(const uint8_t *host_box, int64_t port,
+                              int64_t timeout_ms) {
+    gak_file_error = NULL;
+    if (!host_box || gak_net_length(host_box) < 1 || gak_net_length(host_box) > 255) {
+        gak_net_fail("host must contain 1 to 255 bytes");
+        return NULL;
+    }
+    size_t host_length = (size_t)gak_net_length(host_box);
+    if (memchr(host_box + 8, 0, host_length)) {
+        gak_net_fail("host contains NUL");
+        return NULL;
+    }
+    char host[256];
+    memcpy(host, host_box + 8, host_length);
+    host[host_length] = 0;
+    if (port < 1 || port > 65535) {
+        gak_net_fail("port out of range");
+        return NULL;
+    }
+    if (timeout_ms < 1 || timeout_ms > 30000) {
+        gak_net_fail("timeout_ms must be between 1 and 30000");
+        return NULL;
+    }
+#ifdef _WIN32
+    WSADATA winsock;
+    if (!gak_winsock_started) {
+        if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+            gak_net_fail("TCP socket setup failed");
+            return NULL;
+        }
+        gak_winsock_started = 1;
+        atexit(gak_net_cleanup);
+    }
+#endif
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+#ifdef _WIN32
+    int is_ipv4 = InetPtonA(AF_INET, host, &ipv4) == 1;
+    int is_ipv6 = InetPtonA(AF_INET6, host, &ipv6) == 1;
+#else
+    int is_ipv4 = inet_pton(AF_INET, host, &ipv4) == 1;
+    int is_ipv6 = inet_pton(AF_INET6, host, &ipv6) == 1;
+#endif
+    char authority[320];
+    if (is_ipv6)
+        snprintf(authority, sizeof(authority), "[%s]:%lld", host, (long long)port);
+    else
+        snprintf(authority, sizeof(authority), "%s:%lld", host, (long long)port);
+    if (!gak_native_net_allowed(authority)) {
+        gak_net_fail("network access not allowed: %s", authority);
+        return NULL;
+    }
+    uint64_t deadline = gak_now_ms() + (uint64_t)timeout_ms;
+    GakNetAddress addresses[GAK_NET_MAX_ADDRESSES];
+    size_t address_count = 0;
+    if (is_ipv4) {
+        GakNetAddress *entry = &addresses[address_count++];
+        memset(entry, 0, sizeof(*entry));
+        struct sockaddr_in *target = (struct sockaddr_in *)&entry->address;
+        target->sin_family = AF_INET;
+        target->sin_port = htons((uint16_t)port);
+        target->sin_addr = ipv4;
+        entry->family = AF_INET;
+        entry->length = sizeof(*target);
+    } else if (is_ipv6) {
+        GakNetAddress *entry = &addresses[address_count++];
+        memset(entry, 0, sizeof(*entry));
+        struct sockaddr_in6 *target = (struct sockaddr_in6 *)&entry->address;
+        target->sin6_family = AF_INET6;
+        target->sin6_port = htons((uint16_t)port);
+        target->sin6_addr = ipv6;
+        entry->family = AF_INET6;
+        entry->length = sizeof(*target);
+    } else {
+        int resolution = gak_dns_resolve(host, (uint16_t)port, authority, 0, deadline,
+                                         addresses, &address_count);
+        if (resolution != 0) {
+            if (resolution == 1) gak_net_fail("TCP probe timed out");
+            return NULL;
+        }
+    }
+    if (address_count == 0) {
+        gak_net_fail("no address resolved for %s", authority);
+        return NULL;
+    }
+    GakSocket socket = GAK_BAD_SOCKET;
+    for (size_t index = 0; index < address_count; index++) {
+        if (gak_now_ms() >= deadline) {
+            gak_net_fail("TCP probe timed out");
+            return NULL;
+        }
+        socket = gak_open_socket(addresses[index].family);
+        if (socket == GAK_BAD_SOCKET) continue;
+        if (!gak_nonblocking(socket)) {
+            gak_close_socket(socket);
+            socket = GAK_BAD_SOCKET;
+            continue;
+        }
+        int connected = gak_socket_connect(socket,
+                                           (const struct sockaddr *)&addresses[index].address,
+                                           addresses[index].length, deadline);
+        if (connected == 0) break;
+        gak_close_socket(socket);
+        socket = GAK_BAD_SOCKET;
+        if (connected == 1) {
+            gak_net_fail("TCP probe timed out");
+            return NULL;
+        }
+    }
+    if (socket == GAK_BAD_SOCKET) {
+        gak_net_fail("TCP connect failed");
+        return NULL;
+    }
+    char peer[128];
+    int known_peer = gak_net_peer(socket, peer, sizeof(peer));
+    gak_close_socket(socket);
+    if (!known_peer) {
+        gak_net_fail("TCP peer address unavailable");
+        return NULL;
+    }
+    uint8_t *result = gak_native_metadata_box(peer, strlen(peer));
+    if (!result) gak_net_fail("native allocation failed");
+    return result;
+}
+
 GakNetSource *gak_native_net_exchange(const uint8_t *host_box, int64_t port,
                                       const uint8_t *request_box, int64_t max_bytes,
                                       int64_t timeout_ms) {

@@ -304,6 +304,7 @@ Run the [runnable example](../examples/process-reference.gak) with `galeikan run
 | --- | --- |
 | `exchange`, `datagram` | Send and receive bounded TCP or UDP data with timeout and destination grant checks. |
 | `resolve(host, port, timeout_ms) -> List<str>` | Resolve an authorized host into sorted, unique numeric endpoints (up to 32 addresses). Literal IP addresses skip DNS; timeouts and pending lookups are bounded. No connection is opened. |
+| `probe(host, port, timeout_ms) -> str` | Open and immediately close one authorized TCP connection without sending application data; return the connected numeric peer. Fail on refusal or timeout. See [tcp_connect_check.gak](../examples/tcp_connect_check.gak). |
 | `fetch`, `request` | Perform bounded HTTP retrieval or a request with explicit method/body/headers. |
 | `status`, `body`, `headers` | Read an `HttpResponse` status, bounded response body, or all values of a named header. |
 | `header_count`, `header_name`, `header_value` | Enumerate every response header in arrival order by checked index; duplicate names remain separate entries. |

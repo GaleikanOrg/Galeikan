@@ -5021,20 +5021,20 @@ impl Codegen {
         args: &[Expr],
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
-        if name == "resolve" && args.len() == 3 {
+        if matches!(name, "resolve" | "probe") && args.len() == 3 {
             let mut slots = [0_usize; 3];
             for (index, argument) in args.iter().enumerate() {
                 let expected = if index == 0 { Scalar::Str } else { Scalar::Int };
                 if self.expr(argument, scope)? != expected {
-                    return Err(format!("net.resolve argument {} has the wrong type", index + 1));
+                    return Err(format!("net.{name} argument {} has the wrong type", index + 1));
                 }
                 slots[index] = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slots[index] * 8).unwrap();
             }
-            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_native_net_resolve", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8).unwrap();
+            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_native_net_{name}", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8).unwrap();
             self.process_checked_result();
             self.uses_net = true;
-            return Ok(Scalar::ListStr);
+            return Ok(if name == "probe" { Scalar::Str } else { Scalar::ListStr });
         }
         if name == "request" && args.len() == 6 {
             let mut slots = Vec::with_capacity(6);

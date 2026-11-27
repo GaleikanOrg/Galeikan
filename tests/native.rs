@@ -1583,6 +1583,49 @@ fn python_available() -> bool {
 }
 
 #[test]
+fn native_tcp_probe_matches_ast_vm_and_requires_grant() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        for _ in 0..6 {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        }
+    });
+    let script = s.write("probe.gak", "requires { net.connect }\nimport std.net\nimport std.cli\nprint net.probe(cli.arg(0), cli.int(1), 10000)\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for host in ["127.0.0.1", "localhost"] {
+        let authority = format!("{host}:{port}");
+        let port_text = port.to_string();
+        let run = |engine: &str| Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-connect", &authority, "--", host, &port_text])
+            .output().unwrap();
+        let ast = run("ast");
+        let vm = run("vm");
+        let native = Command::new(&executable)
+            .args(["--allow-connect", &authority, "--", host, &port_text])
+            .output().unwrap();
+        assert!(ast.status.success(), "{host}: {}", String::from_utf8_lossy(&ast.stderr));
+        assert!(vm.status.success(), "{host}: {}", String::from_utf8_lossy(&vm.stderr));
+        assert!(native.status.success(), "{host}: {}", String::from_utf8_lossy(&native.stderr));
+        let expected = format!("127.0.0.1:{port}\n");
+        assert_eq!(ast.stdout, expected.as_bytes());
+        assert_eq!(vm.stdout, ast.stdout);
+        assert_eq!(native.stdout, ast.stdout);
+    }
+    let denied = Command::new(&executable)
+        .args(["--", "127.0.0.1", &port.to_string()]).output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("network access not allowed"));
+    server.join().unwrap();
+}
+
+#[test]
 fn native_dns_resolution_matches_ast_vm_and_requires_grant() {
     if !gcc_available() { return; }
     let s = Sandbox::new();
