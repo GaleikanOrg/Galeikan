@@ -6382,6 +6382,25 @@ impl Runtime {
 
     fn net(&self, module: &Rc<Module>, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
+            ("resolve", [host, port, timeout_ms]) => {
+                self.check_effect(module, "net.connect")?;
+                let host = host.as_str()?;
+                if host.is_empty() || host.len() > 255 || host.contains('\0') {
+                    return Err("host must contain 1 to 255 bytes without NUL".into());
+                }
+                let port = u16::try_from(port.as_int()?).map_err(|_| "port out of range")?;
+                if port == 0 { return Err("port out of range".into()); }
+                let authority = net::authority(host, port);
+                if !self.allowed_connections.contains(&authority) {
+                    return Err(format!("network access not allowed: {authority}"));
+                }
+                let timeout_ms = timeout_ms.as_int()?;
+                if !(1..=MAX_NET_TIMEOUT_MS).contains(&timeout_ms) {
+                    return Err(format!("timeout_ms must be between 1 and {MAX_NET_TIMEOUT_MS}"));
+                }
+                make_list(net::resolve(host, port, Duration::from_millis(timeout_ms as u64))?
+                    .into_iter().map(Value::Str).collect())
+            }
             ("request", [method, url, headers, body, max_bytes, timeout_ms]) => {
                 self.check_effect(module, "net.connect")?;
                 let (url, authority) = net::http_url(url.as_str()?)?;
@@ -7116,6 +7135,24 @@ impl Runtime {
             ("core_auxv_count", [Value::Format(source, report)]) => Ok(Value::Int(
                 report.core_auxv(source.bytes())?.map_or(0, |entries| entries.len() as i64),
             )),
+            ("core_thread_count", [Value::Format(source, report)]) => Ok(Value::Int(
+                report.core_threads(source.bytes())?.len() as i64,
+            )),
+            ("core_thread_pid" | "core_thread_signal", [Value::Format(source, report), index]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "ELF core thread index out of range")?;
+                let thread = report.core_threads(source.bytes())?.get(index)
+                    .ok_or("ELF core thread index out of range")?;
+                Ok(Value::Int(if name == "core_thread_pid" { thread.pid } else { thread.signal }))
+            }
+            ("core_thread_register_u64", [Value::Format(source, report), index, register]) => {
+                let index = usize::try_from(index.as_int()?)
+                    .map_err(|_| "ELF core thread index out of range")?;
+                let register_index = formats::core_register_index(register.as_str()?)?;
+                let thread = report.core_threads(source.bytes())?.get(index)
+                    .ok_or("ELF core thread index out of range")?;
+                Ok(Value::UInt(thread.registers[register_index]))
+            }
             ("core_auxv_tag_u64" | "core_auxv_value_u64", [Value::Format(source, report), index]) => {
                 let index = usize::try_from(index.as_int()?)
                     .map_err(|_| "ELF core auxiliary vector index out of range")?;
@@ -9692,6 +9729,9 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "note_data") => (&[Format, Int], Source),
         ("formats", "core_file_count") => (&[Format], Int),
         ("formats", "core_auxv_count") => (&[Format], Int),
+        ("formats", "core_thread_count") => (&[Format], Int),
+        ("formats", "core_thread_pid" | "core_thread_signal") => (&[Format, Int], Int),
+        ("formats", "core_thread_register_u64") => (&[Format, Int, Str], UInt),
         ("formats", "core_auxv_tag_u64" | "core_auxv_value_u64") => (&[Format, Int], UInt),
         ("formats", "core_auxv_find_u64") => (&[Format, UInt], UInt),
         ("formats", "core_file_page_size_u64") => (&[Format], UInt),
@@ -9851,6 +9891,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("cli", "arg") => (&[Int], Str),
         ("cli", "int") => (&[Int], Int),
         ("net", "exchange" | "datagram") => (&[Str, Int, Type::Any, Int, Int], Source),
+        ("net", "resolve") => (&[Str, Int, Int], Type::List(Some(ResultKind::Str))),
         ("net", "fetch") => (&[Str, Int, Int], Source),
         ("net", "request") => (
             &[

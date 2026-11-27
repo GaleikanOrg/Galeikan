@@ -200,7 +200,7 @@ while True:
     try:
         request = json.loads(line)
         response = {"ok": True, "value": main(request)}
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         response = {"ok": False, "error": f"{type(error).__name__}: {error}"}
     encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_MESSAGE:

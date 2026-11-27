@@ -25,7 +25,7 @@ fn read_message(reader: &mut impl BufRead) -> io::Result<Option<(Vec<u8>, bool)>
             return if bytes.is_empty() {
                 Ok(None)
             } else {
-                Ok(Some((bytes, true)))
+                Ok(Some((bytes, overflow)))
             };
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
@@ -206,9 +206,13 @@ impl Session {
             self.stop();
             return Err(format!("Python request write failed: {error}"));
         }
-        if message.1 || message.0.len() > MAX_MESSAGE || !message.0.ends_with(b"\n") {
+        if message.1 || message.0.len() > MAX_MESSAGE {
             self.stop();
             return Err("Python output exceeds 1 MiB".into());
+        }
+        if !message.0.ends_with(b"\n") {
+            self.stop();
+            return Err("Python response is missing a newline".into());
         }
         if self
             .stderr

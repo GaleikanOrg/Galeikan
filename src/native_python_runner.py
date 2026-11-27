@@ -236,7 +236,7 @@ while True:
     try:
         kind, value = call(line[:-1].split(b"\t"))
         response = b"O\t" + kind + b"\t" + value.hex().encode("ascii") + b"\n"
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         message = f"{type(error).__name__}: {error}".encode("utf-8")[:4096]
         response = b"E\t" + message.hex().encode("ascii") + b"\n"
     if len(response) > MAX_MESSAGE:

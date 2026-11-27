@@ -341,6 +341,24 @@ pub struct CoreAuxvEntry {
 }
 
 #[derive(Clone)]
+pub struct CoreThreadInfo {
+    pub pid: i64,
+    pub signal: i64,
+    pub registers: [u64; 27],
+}
+
+const X86_64_CORE_REGISTERS: [&str; 27] = [
+    "r15", "r14", "r13", "r12", "rbp", "rbx", "r11", "r10", "r9", "r8", "rax",
+    "rcx", "rdx", "rsi", "rdi", "orig_rax", "rip", "cs", "rflags", "rsp", "ss",
+    "fs_base", "gs_base", "ds", "es", "fs", "gs",
+];
+
+pub fn core_register_index(name: &str) -> Result<usize, String> {
+    X86_64_CORE_REGISTERS.iter().position(|known| *known == name)
+        .ok_or_else(|| "unknown x86-64 core register".into())
+}
+
+#[derive(Clone)]
 pub struct FormatReport {
     pub name: &'static str,
     pub byte_order: &'static str,
@@ -366,6 +384,7 @@ pub struct FormatReport {
     elf_notes: Arc<OnceLock<Result<Vec<ElfNoteInfo>, String>>>,
     elf_core_files: Arc<OnceLock<Result<Option<CoreFileTable>, String>>>,
     elf_core_auxv: Arc<OnceLock<Result<Option<Vec<CoreAuxvEntry>>, String>>>,
+    elf_core_threads: Arc<OnceLock<Result<Vec<CoreThreadInfo>, String>>>,
     elf_file_type: u16,
     elf_section_types: Vec<u32>,
     elf_dynsym_sections: Vec<(usize, usize, usize)>,
@@ -839,6 +858,39 @@ impl FormatReport {
             found = Some(entries);
         }
         Ok(found)
+    }
+
+    pub fn core_threads(&self, bytes: &[u8]) -> Result<&[CoreThreadInfo], String> {
+        if self.kind() != "elf" || self.elf_file_type != 4 || self.bits() != 64
+            || self.machine != 62 || self.byte_order != "little-endian" {
+            return Err("x86-64 ELF core required for thread registers".into());
+        }
+        self.elf_core_threads
+            .get_or_init(|| self.parse_core_threads(bytes))
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(Clone::clone)
+    }
+
+    fn parse_core_threads(&self, bytes: &[u8]) -> Result<Vec<CoreThreadInfo>, String> {
+        let mut threads = Vec::new();
+        for note in self.notes(bytes)? {
+            if note.name != "CORE" || note.kind != 1 {
+                continue;
+            }
+            let data = span(bytes, note.offset, note.size)?;
+            if data.len() != 336 {
+                return Err("invalid x86-64 ELF NT_PRSTATUS length".into());
+            }
+            let pid = number(data, 32, 4, false)? as u32 as i32 as i64;
+            let signal = number(data, 12, 2, false)? as u16 as i16 as i64;
+            let mut registers = [0_u64; 27];
+            for (index, register) in registers.iter_mut().enumerate() {
+                *register = number(data, 112 + index * 8, 8, false)?;
+            }
+            threads.push(CoreThreadInfo { pid, signal, registers });
+        }
+        Ok(threads)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -4538,6 +4590,7 @@ fn probe_pe(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_notes: Arc::new(OnceLock::new()),
         elf_core_files: Arc::new(OnceLock::new()),
         elf_core_auxv: Arc::new(OnceLock::new()),
+        elf_core_threads: Arc::new(OnceLock::new()),
         elf_file_type: 0,
         elf_section_types: Vec::new(),
         elf_dynsym_sections: Vec::new(),
@@ -4982,6 +5035,7 @@ fn probe_elf(bytes: &[u8]) -> Result<FormatReport, String> {
         elf_notes: Arc::new(OnceLock::new()),
         elf_core_files: Arc::new(OnceLock::new()),
         elf_core_auxv: Arc::new(OnceLock::new()),
+        elf_core_threads: Arc::new(OnceLock::new()),
         elf_file_type,
         elf_section_types,
         elf_dynsym_sections,

@@ -845,6 +845,12 @@ typedef struct {
     uint64_t auxv_count;
     uint64_t auxv_offset;
     uint64_t auxv_size;
+    uint64_t prstatus_count;
+    uint64_t prstatus_index;
+    uint64_t prstatus_offset;
+    uint64_t prstatus_size;
+    int check_prstatus;
+    int select_prstatus;
 } GakElfNoteSelection;
 
 static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
@@ -894,6 +900,18 @@ static int gak_elf_note_region(const uint8_t *bytes, uint64_t length,
             result->auxv_count++;
             result->auxv_offset = offset + cursor;
             result->auxv_size = data_size;
+        }
+        if (result->check_prstatus && kind == 1u &&
+            ((name_size == 5 && memcmp(name, "CORE\0", 5) == 0) ||
+             (name_size == 4 && memcmp(name, "CORE", 4) == 0))) {
+            if (data_size != 336u) {
+                gak_format_fail("invalid x86-64 ELF NT_PRSTATUS length"); return 0;
+            }
+            if (result->select_prstatus && result->prstatus_count == result->prstatus_index) {
+                result->prstatus_offset = offset + cursor;
+                result->prstatus_size = data_size;
+            }
+            result->prstatus_count++;
         }
         if (selected >= 0 && (uint64_t)selected == result->count) {
             result->name = name;
@@ -1191,6 +1209,77 @@ int64_t gak_native_formats_core_auxv_count(const void *value) {
     GakCoreAuxvSelection result = {0};
     if (!gak_core_auxv_scan(value, -1, NULL, &result)) return -1;
     return (int64_t)result.count;
+}
+
+static int gak_core_thread_scan(const void *value, int64_t index,
+                                GakElfNoteSelection *note) {
+    const GakFormat *format = value;
+    if (!format || format->kind != 2 || format->file_type != 4 ||
+        format->bits != 64 || format->machine != 62 || format->big_endian) {
+        gak_format_fail("x86-64 ELF core required for thread registers"); return 0;
+    }
+    if (index >= 0) {
+        note->select_prstatus = 1;
+        note->prstatus_index = (uint64_t)index;
+    }
+    note->check_prstatus = 1;
+    if (!gak_elf_note_scan(value, -1, note)) return 0;
+    if (index >= 0 && (uint64_t)index >= note->prstatus_count) {
+        gak_format_fail("ELF core thread index out of range"); return 0;
+    }
+    return 1;
+}
+
+int64_t gak_native_formats_core_thread_count(const void *value) {
+    gak_formats_error = NULL;
+    GakElfNoteSelection note = {0};
+    if (!gak_core_thread_scan(value, -1, &note)) return -1;
+    return (int64_t)note.prstatus_count;
+}
+
+int64_t gak_native_formats_core_thread_number(const void *value,
+                                               int64_t index, int64_t part) {
+    gak_formats_error = NULL;
+    if (index < 0 || part < 0 || part > 1) {
+        gak_format_fail("ELF core thread index out of range"); return -1;
+    }
+    GakElfNoteSelection note = {0};
+    if (!gak_core_thread_scan(value, index, &note)) return -1;
+    const GakFormat *format = value;
+    const GakSourceHead *source = format->source;
+    const uint8_t *data = source->backing + 8 + source->start + note.prstatus_offset;
+    uint32_t raw = (uint32_t)gak_number(data, part == 0 ? 32 : 12,
+                                         part == 0 ? 4 : 2, 0);
+    return part == 0 ? (int64_t)(int32_t)raw : (int64_t)(int16_t)raw;
+}
+
+uint64_t gak_native_formats_core_thread_register(const void *value,
+                                                   int64_t index, const void *name) {
+    gak_formats_error = NULL;
+    if (index < 0) {
+        gak_format_fail("ELF core thread index out of range"); return 0;
+    }
+    static const char *const names[27] = {
+        "r15", "r14", "r13", "r12", "rbp", "rbx", "r11", "r10", "r9", "r8", "rax",
+        "rcx", "rdx", "rsi", "rdi", "orig_rax", "rip", "cs", "rflags", "rsp", "ss",
+        "fs_base", "gs_base", "ds", "es", "fs", "gs"
+    };
+    int64_t register_index = -1;
+    for (int64_t candidate = 0; candidate < 27; candidate++) {
+        if (gak_format_name(name, names[candidate])) {
+            register_index = candidate;
+            break;
+        }
+    }
+    if (register_index < 0) {
+        gak_format_fail("unknown x86-64 core register"); return 0;
+    }
+    GakElfNoteSelection note = {0};
+    if (!gak_core_thread_scan(value, index, &note)) return 0;
+    const GakFormat *format = value;
+    const GakSourceHead *source = format->source;
+    const uint8_t *data = source->backing + 8 + source->start + note.prstatus_offset;
+    return gak_number(data, 112u + (uint64_t)register_index * 8u, 8, 0);
 }
 
 uint64_t gak_native_formats_core_auxv_number(const void *value, int64_t index,

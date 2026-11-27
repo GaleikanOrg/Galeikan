@@ -76,10 +76,12 @@ static GakHttpResponse *owned_http_responses;
 static size_t owned_http_count;
 typedef struct GakHttpHeaderList {
     struct GakHttpHeaderList *next;
+    int owns_values;
     uint64_t values[];
 } GakHttpHeaderList;
 static GakHttpHeaderList *owned_http_header_lists;
 static size_t owned_http_header_list_bytes;
+static int gak_net_list_cleanup_registered;
 
 typedef struct {
     struct sockaddr_storage address;
@@ -459,13 +461,11 @@ static int gak_dns_resolve(const char *host, uint16_t port, const char *authorit
     return result;
 }
 
-static int gak_net_peer(GakSocket socket, char *text, size_t text_size) {
-    struct sockaddr_storage address;
-    socklen_t address_size = sizeof(address);
-    if (getpeername(socket, (struct sockaddr *)&address, &address_size) != 0) return 0;
+static int gak_net_address_text(const struct sockaddr_storage *address,
+                                char *text, size_t text_size) {
     char numeric[INET6_ADDRSTRLEN];
-    if (address.ss_family == AF_INET) {
-        struct sockaddr_in *ipv4 = (struct sockaddr_in *)&address;
+    if (address->ss_family == AF_INET) {
+        const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)address;
 #ifdef _WIN32
         if (!InetNtopA(AF_INET, &ipv4->sin_addr, numeric, sizeof(numeric))) return 0;
 #else
@@ -474,8 +474,8 @@ static int gak_net_peer(GakSocket socket, char *text, size_t text_size) {
         snprintf(text, text_size, "%s:%u", numeric, (unsigned)ntohs(ipv4->sin_port));
         return 1;
     }
-    if (address.ss_family == AF_INET6) {
-        struct sockaddr_in6 *ipv6 = (struct sockaddr_in6 *)&address;
+    if (address->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)address;
 #ifdef _WIN32
         if (!InetNtopA(AF_INET6, &ipv6->sin6_addr, numeric, sizeof(numeric))) return 0;
 #else
@@ -489,6 +489,13 @@ static int gak_net_peer(GakSocket socket, char *text, size_t text_size) {
         return 1;
     }
     return 0;
+}
+
+static int gak_net_peer(GakSocket socket, char *text, size_t text_size) {
+    struct sockaddr_storage address;
+    socklen_t address_size = sizeof(address);
+    if (getpeername(socket, (struct sockaddr *)&address, &address_size) != 0) return 0;
+    return gak_net_address_text(&address, text, text_size);
 }
 
 static GakNetSource *gak_net_source(uint8_t *backing, size_t received,
@@ -621,6 +628,10 @@ static void gak_http_release_response(GakHttpResponse *response) {
 static void gak_http_release_all(void) {
     while (owned_http_header_lists) {
         GakHttpHeaderList *next = owned_http_header_lists->next;
+        if (owned_http_header_lists->owns_values) {
+            for (uint64_t index = 1; index <= owned_http_header_lists->values[0]; index++)
+                gak_native_metadata_release((uint8_t *)(uintptr_t)owned_http_header_lists->values[index]);
+        }
         free(owned_http_header_lists);
         owned_http_header_lists = next;
     }
@@ -629,6 +640,13 @@ static void gak_http_release_all(void) {
         gak_http_release_response(owned_http_responses);
         owned_http_responses = next;
     }
+}
+
+static int gak_net_register_list_cleanup(void) {
+    if (gak_net_list_cleanup_registered) return 1;
+    if (atexit(gak_http_release_all) != 0) return 0;
+    gak_net_list_cleanup_registered = 1;
+    return 1;
 }
 
 GakHttpResponse *gak_native_net_request(const uint64_t args[6]) {
@@ -712,7 +730,7 @@ GakHttpResponse *gak_native_net_request(const uint64_t args[6]) {
     for (size_t index = 0; index < count; index++)
         valid = valid && result->header_names && result->header_values &&
                 result->header_names[index] && result->header_values[index];
-    if (!valid || (owned_http_count == 0 && atexit(gak_http_release_all))) {
+    if (!valid || !gak_net_register_list_cleanup()) {
         gak_http_release_response(result);
         if (!gak_file_error) gak_net_fail("native HTTP response exceeds memory limits");
         return NULL;
@@ -801,6 +819,7 @@ uint64_t *gak_native_net_response_headers(const GakHttpResponse *response,
         return NULL;
     }
     uint64_t *values = list->values;
+    list->owns_values = 0;
     values[0] = matches;
     size_t cursor = 1;
     for (size_t index = 0; index < response->header_count; index++) {
@@ -815,6 +834,126 @@ uint64_t *gak_native_net_response_headers(const GakHttpResponse *response,
     owned_http_header_lists = list;
     owned_http_header_list_bytes += allocation;
     return values;
+}
+
+static int gak_net_endpoint_compare(const void *left, const void *right) {
+    return strcmp((const char *)left, (const char *)right);
+}
+
+uint64_t *gak_native_net_resolve(const uint8_t *host_box, int64_t port,
+                                 int64_t timeout_ms) {
+    gak_file_error = NULL;
+    if (!host_box) { gak_net_fail("host must contain 1 to 255 bytes without NUL"); return NULL; }
+    uint64_t host_length = gak_net_length(host_box);
+    if (!host_length || host_length > 255 || memchr(host_box + 8, 0, (size_t)host_length)) {
+        gak_net_fail("host must contain 1 to 255 bytes without NUL"); return NULL;
+    }
+    char host[256];
+    memcpy(host, host_box + 8, (size_t)host_length);
+    host[host_length] = 0;
+    if (port < 1 || port > 65535) { gak_net_fail("port out of range"); return NULL; }
+#ifdef _WIN32
+    WSADATA winsock;
+    if (!gak_winsock_started) {
+        if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+            gak_net_fail("TCP socket setup failed"); return NULL;
+        }
+        gak_winsock_started = 1;
+        atexit(gak_net_cleanup);
+    }
+#endif
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+#ifdef _WIN32
+    int is_ipv4 = InetPtonA(AF_INET, host, &ipv4) == 1;
+    int is_ipv6 = InetPtonA(AF_INET6, host, &ipv6) == 1;
+#else
+    int is_ipv4 = inet_pton(AF_INET, host, &ipv4) == 1;
+    int is_ipv6 = inet_pton(AF_INET6, host, &ipv6) == 1;
+#endif
+    char authority[320];
+    if (is_ipv6) snprintf(authority, sizeof(authority), "[%s]:%lld", host, (long long)port);
+    else snprintf(authority, sizeof(authority), "%s:%lld", host, (long long)port);
+    if (!gak_native_net_allowed(authority)) {
+        gak_net_fail("network access not allowed: %s", authority); return NULL;
+    }
+    if (timeout_ms < 1 || timeout_ms > 30000) {
+        gak_net_fail("timeout_ms must be between 1 and 30000"); return NULL;
+    }
+    GakNetAddress addresses[GAK_NET_MAX_ADDRESSES];
+    size_t count = 0;
+    if (is_ipv4) {
+        GakNetAddress *entry = &addresses[count++];
+        memset(entry, 0, sizeof(*entry));
+        struct sockaddr_in *target = (struct sockaddr_in *)&entry->address;
+        target->sin_family = AF_INET;
+        target->sin_port = htons((uint16_t)port);
+        target->sin_addr = ipv4;
+        entry->family = AF_INET;
+        entry->length = sizeof(*target);
+    } else if (is_ipv6) {
+        GakNetAddress *entry = &addresses[count++];
+        memset(entry, 0, sizeof(*entry));
+        struct sockaddr_in6 *target = (struct sockaddr_in6 *)&entry->address;
+        target->sin6_family = AF_INET6;
+        target->sin6_port = htons((uint16_t)port);
+        target->sin6_addr = ipv6;
+        entry->family = AF_INET6;
+        entry->length = sizeof(*target);
+    } else {
+        uint64_t deadline = gak_now_ms() + (uint64_t)timeout_ms;
+        int resolved = gak_dns_resolve(host, (uint16_t)port, authority, 0,
+                                       deadline, addresses, &count);
+        if (resolved != 0) {
+            if (resolved == 1) gak_net_fail("DNS lookup timed out");
+            return NULL;
+        }
+    }
+    if (!count) { gak_net_fail("no address resolved for %s", authority); return NULL; }
+    char endpoints[GAK_NET_MAX_ADDRESSES][128];
+    for (size_t index = 0; index < count; index++) {
+        if (!gak_net_address_text(&addresses[index].address, endpoints[index],
+                                  sizeof(endpoints[index]))) {
+            gak_net_fail("cannot format network address"); return NULL;
+        }
+    }
+    qsort(endpoints, count, sizeof(endpoints[0]), gak_net_endpoint_compare);
+    size_t unique = 0;
+    size_t box_bytes = 0;
+    for (size_t index = 0; index < count; index++)
+        if (!index || strcmp(endpoints[index], endpoints[index - 1])) {
+            unique++;
+            box_bytes += strlen(endpoints[index]) + 9u;
+        }
+    size_t allocation = sizeof(GakHttpHeaderList) + (unique + 1u) * sizeof(uint64_t);
+    size_t tracked = allocation + box_bytes;
+    if (tracked > 16777216u - owned_http_header_list_bytes) {
+        gak_net_fail("LimitExceeded: network endpoint lists exceed 16777216 bytes");
+        return NULL;
+    }
+    if (!gak_net_register_list_cleanup()) {
+        gak_net_fail("native cleanup registration failed"); return NULL;
+    }
+    GakHttpHeaderList *list = calloc(1, allocation);
+    if (!list) { gak_net_fail("native allocation failed"); return NULL; }
+    list->owns_values = 1;
+    list->values[0] = unique;
+    size_t cursor = 1;
+    for (size_t index = 0; index < count; index++) {
+        if (index && !strcmp(endpoints[index], endpoints[index - 1])) continue;
+        uint8_t *box = gak_native_metadata_box(endpoints[index], strlen(endpoints[index]));
+        if (!box) {
+            for (size_t previous = 1; previous < cursor; previous++)
+                gak_native_metadata_release((uint8_t *)(uintptr_t)list->values[previous]);
+            free(list);
+            gak_net_fail("native allocation failed"); return NULL;
+        }
+        list->values[cursor++] = (uint64_t)(uintptr_t)box;
+    }
+    list->next = owned_http_header_lists;
+    owned_http_header_lists = list;
+    owned_http_header_list_bytes += tracked;
+    return list->values;
 }
 
 GakNetSource *gak_native_net_exchange(const uint8_t *host_box, int64_t port,

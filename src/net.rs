@@ -266,6 +266,21 @@ fn resolve_address(
     })
 }
 
+pub fn resolve(host: &str, port: u16, timeout: Duration) -> Result<Vec<String>, String> {
+    let address = authority(host, port);
+    let deadline = Instant::now() + timeout;
+    let mut endpoints = resolve_address(address.clone(), deadline, "DNS lookup timed out")?
+        .into_iter()
+        .map(|endpoint| endpoint.to_string())
+        .collect::<Vec<_>>();
+    endpoints.sort();
+    endpoints.dedup();
+    if endpoints.is_empty() {
+        return Err(format!("no address resolved for {address}"));
+    }
+    Ok(endpoints)
+}
+
 pub fn exchange(
     host: &str,
     port: u16,
