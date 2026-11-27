@@ -15055,3 +15055,64 @@ fn assertions_match_all_engines() {
     assert!(!checked.status.success());
     assert!(String::from_utf8_lossy(&checked.stderr).contains("assert message must be str"));
 }
+
+#[test]
+fn native_glibc_chunk_walk_matches_ast_and_vm() {
+    if !gcc_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    let mut data = vec![0_u8; 112];
+    for (offset, size) in [(0, 0x21_u64), (32, 0x31), (80, 0x21)] {
+        data[offset + 8..offset + 16].copy_from_slice(&size.to_le_bytes());
+    }
+    let encode = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let mut bad = data.clone();
+    bad[40..48].copy_from_slice(&0x29_u64.to_le_bytes());
+    let source = format!("import std.binary\nimport std.result\nfn walk(source: Source) -> Result<Offsets> = binary.glibc_chunk_offsets(source, 0, 4096)\nlet valid = binary.snapshot(binary.from_hex(\"{}\"))\nlet invalid = binary.snapshot(binary.from_hex(\"{}\"))\nprint binary.glibc_chunk_offsets(valid, 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 32, 2)\nprint binary.glibc_chunk_offsets(binary.view(valid, 32, 80), 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 112, 4096)\nprint result.message(walk(invalid))\n", encode(&data), encode(&bad));
+    let script = s.write("glibc-walk.gak", &source);
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let run = |engine: &str| {
+        Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap()
+    };
+    let ast = run("ast");
+    let vm = run("vm");
+    let native = Command::new(&executable).output().unwrap();
+    assert!(
+        ast.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ast.stderr)
+    );
+    assert!(
+        vm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&vm.stderr)
+    );
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(ast.stdout, vm.stdout);
+    assert_eq!(ast.stdout, native.stdout);
+    assert_eq!(
+        ast.stdout,
+        b"[0, 32, 80]\n[32, 80]\n[0, 48]\n[]\ninvalid glibc chunk size\n"
+    );
+}

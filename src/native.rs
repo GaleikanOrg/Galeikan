@@ -7545,6 +7545,25 @@ impl Codegen {
         }
         match (name, args) {
             ("from_hex", _) => self.bytes_call("from_hex", args, scope),
+            ("glibc_chunk_offsets", [source, start, max_chunks]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err("binary.glibc_chunk_offsets expects Source".into());
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(start, scope)? != Scalar::Int {
+                    return Err("binary.glibc_chunk_offsets start must be i64".into());
+                }
+                let start_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", start_slot * 8).unwrap();
+                if self.expr(max_chunks, scope)? != Scalar::Int {
+                    return Err("binary.glibc_chunk_offsets count must be i64".into());
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_glibc_chunk_offsets", self.arg0(), source_slot * 8, self.arg1(), start_slot * 8, self.arg2()).unwrap();
+                self.process_checked_result();
+                self.uses_file_read = true;
+                Ok(Scalar::Offsets)
+            }
             ("glibc_chunk_size" | "glibc_chunk_flags" | "glibc_chunk_prev_size_u64", [source, offset]) => {
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err(format!("binary.{name} expects Source"));

@@ -25,6 +25,25 @@ pub fn glibc_chunk(bytes: &[u8], offset: i64) -> Result<(i64, i64, u64), String>
     Ok((size as i64, (raw_size & 7) as i64, previous_size))
 }
 
+/// Follow complete glibc chunk headers within a bounded captured Source.
+/// Offsets are relative to the Source; no allocation-state claim is made.
+pub fn glibc_chunk_offsets(bytes: &[u8], start: i64, max_chunks: i64) -> Result<Vec<usize>, String> {
+    let mut offset = usize::try_from(start).map_err(|_| "offset must not be negative")?;
+    if offset > bytes.len() {
+        return Err("out of bounds".into());
+    }
+    if !(0..=4096).contains(&max_chunks) {
+        return Err("glibc chunk count must be between 0 and 4096".into());
+    }
+    let mut offsets = Vec::with_capacity((max_chunks as usize).min(64));
+    while offset < bytes.len() && offsets.len() < max_chunks as usize {
+        let (size, _, _) = glibc_chunk(bytes, offset as i64)?;
+        offsets.push(offset);
+        offset += size as usize;
+    }
+    Ok(offsets)
+}
+
 pub fn histogram(bytes: &[u8]) -> [u64; 256] {
     let mut counts = [0_u64; 256];
     for &byte in bytes {
@@ -521,6 +540,24 @@ pub fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glibc_chunk_walk_is_bounded_and_source_relative() {
+        let mut data = vec![0_u8; 112];
+        for (offset, size) in [(0, 0x21_u64), (32, 0x31), (80, 0x21)] {
+            data[offset + 8..offset + 16].copy_from_slice(&size.to_le_bytes());
+        }
+        assert_eq!(glibc_chunk_offsets(&data, 0, 4096).unwrap(), [0, 32, 80]);
+        assert_eq!(glibc_chunk_offsets(&data, 32, 2).unwrap(), [32, 80]);
+        assert_eq!(glibc_chunk_offsets(&data[32..], 0, 4096).unwrap(), [0, 48]);
+        assert!(glibc_chunk_offsets(&data, 112, 4096).unwrap().is_empty());
+        assert!(glibc_chunk_offsets(&data, 0, 0).unwrap().is_empty());
+        assert_eq!(glibc_chunk_offsets(&data, -1, 1).unwrap_err(), "offset must not be negative");
+        assert_eq!(glibc_chunk_offsets(&data, 113, 1).unwrap_err(), "out of bounds");
+        assert_eq!(glibc_chunk_offsets(&data, 0, 4097).unwrap_err(), "glibc chunk count must be between 0 and 4096");
+        data[40..48].copy_from_slice(&0x29_u64.to_le_bytes());
+        assert_eq!(glibc_chunk_offsets(&data, 0, 4096).unwrap_err(), "invalid glibc chunk size");
+    }
 
     #[test]
     fn base64_decoding_checks_padding_and_bounds() {

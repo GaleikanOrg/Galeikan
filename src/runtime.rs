@@ -5280,6 +5280,13 @@ impl Runtime {
 
     fn binary(&self, module: &Rc<Module>, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
+            ("glibc_chunk_offsets", [source, start, max_chunks]) => Ok(Value::Offsets(
+                bytes::glibc_chunk_offsets(
+                    source.as_source()?.bytes(),
+                    start.as_int()?,
+                    max_chunks.as_int()?,
+                )?,
+            )),
             ("glibc_chunk_size" | "glibc_chunk_flags" | "glibc_chunk_prev_size_u64", [source, offset]) => {
                 let source = source.as_source()?;
                 let (size, flags, previous_size) = bytes::glibc_chunk(source.bytes(), offset.as_int()?)?;
@@ -9704,6 +9711,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("binary", "from_hex") => (&[Str], Bytes),
         ("binary", "snapshot") => (&[Bytes], Source),
         ("binary", "deep") => (&[Source, Int, Str], Observation),
+        ("binary", "glibc_chunk_offsets") => (&[Source, Int, Int], Offsets),
         ("binary", "glibc_chunk_size" | "glibc_chunk_flags") => (&[Source, Int], Int),
         ("binary", "glibc_chunk_prev_size_u64") => (&[Source, Int], UInt),
         ("binary", "bits") => (&[Source, Int, Int, Str], UInt),

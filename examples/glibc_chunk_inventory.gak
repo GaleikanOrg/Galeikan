@@ -7,15 +7,12 @@ import std.binary
 import std.cli
 
 let source: Source = binary.analyze(cli.arg(0), 16777216)
-var offset: i64 = cli.int(1)
-var count: i64 = 0
+let offsets = binary.glibc_chunk_offsets(source, cli.int(1), 4096)
 print "glibc chunk header candidates"
-while count < 4096 and offset <= binary.size(source) - 16 {
+for offset in offsets {
     let size: i64 = binary.glibc_chunk_size(source, offset)
     print offset
     print size
     print binary.glibc_chunk_flags(source, offset)
     print binary.glibc_chunk_prev_size_u64(source, offset)
-    offset = offset + size
-    count = count + 1
 }
