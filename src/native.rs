@@ -1313,8 +1313,12 @@ fn compile_inner(script: &Path, emit_asm: bool, check_only: bool) -> Result<Opti
                             || effect == "process.inspect"
                             || effect == "net.connect"
                             || effect == "syscall.raw"
+                            || effect == "case.write"
                     }) =>
                 {
+                    if effects.iter().any(|effect| effect == "case.write") {
+                        generator.uses_file_read = true;
+                    }
                     Ok(())
                 }
                 StmtKind::Import(_, _, _)

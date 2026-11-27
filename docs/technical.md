@@ -29,7 +29,7 @@ Functions are written below without the `std.` prefix for readability: `binary.d
 | `galeikan verify-case <case.json>` | Check a recorded case's hashes and lineage without rerunning its source. |
 | `galeikan --help`, `--version` | Show command usage or the core package version. |
 
-`run`, `exec`, `call`, and `serve` accept applicable permission flags. `run` and `exec` can write a case with `--case <output.json>`. Arguments after `--` are passed to the Galeikan program and read with `std.cli`. The compiler's generated file uses `.exe` on Windows and `.native` on Linux. The CLI package version is currently `0.1.0`. Distribution builds have their own preview label.
+`run`, `exec`, `call`, and `serve` accept applicable permission flags. `run` and `exec` can write a case with `--case <output.json>`. Native executables can run programs declaring `case.write`, but currently reject `--case` because native case archive export is not implemented. Arguments after `--` are passed to the Galeikan program and read with `std.cli`. The compiler's generated file uses `.exe` on Windows and `.native` on Linux. The CLI package version is currently `0.1.0`. Distribution builds have their own preview label.
 
 `--allow-write <directory>` grants creation of new files under an existing directory. Repeat it for several roots. It does not imply `--allow-read` and never authorizes overwriting an existing file.
 
@@ -338,7 +338,7 @@ Run the [runnable example](../examples/process-reference.gak) with `galeikan run
 | `net.connect` | `--allow-connect <host:port>` | Authorizes the matching network destination for bounded TCP/UDP/HTTP operations. |
 | `process.inspect` | `--allow-process <pid\|self>` | Authorizes supported inspection of the specified process; OS permissions still apply. |
 | `python.exec` | `--allow-python <executable>` | Starts a compatible external Python worker with that user's normal OS authority. |
-| `case.write` | `--case <output.json>` | Records a case from an execution path that supports case output. |
+| `case.write` | `--case <output.json>` | Records a case in AST/VM execution. Native executables reject `--case` until full archive export is implemented. |
 | `syscall.raw` | `--allow-syscall` | Permits unrestricted Linux x86-64 system calls; use only for controlled experiments. |
 
 For a research workflow, document the exact grants beside the script, set finite byte/time limits, preserve the source hashes, and test all intended engines. `check` is a parser/type preflight, not an execution or sandbox proof.

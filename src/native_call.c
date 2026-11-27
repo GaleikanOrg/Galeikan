@@ -373,6 +373,27 @@ static int gak_call_is_grant_wide(const wchar_t *option) {
 int gak_native_call_begin(void) {
     if (gak_call_active) gak_call_fail("call mode initialized twice");
     if (gak_argc < 2 || !gak_argv) return 0;
+    if (!gak_native_call_grants_processed) {
+#ifdef _WIN32
+        wchar_t **raw = (wchar_t **)gak_argv;
+        for (size_t index = 1; index < gak_argc; index++) {
+            if (wcscmp(raw[index], L"--") == 0) break;
+            if (wcscmp(raw[index], L"--case") == 0) {
+                fputs("native case export is not yet supported\n", stderr);
+                exit(2);
+            }
+        }
+#else
+        char **raw = (char **)gak_argv;
+        for (size_t index = 1; index < gak_argc; index++) {
+            if (strcmp(raw[index], "--") == 0) break;
+            if (strcmp(raw[index], "--case") == 0) {
+                fputs("native case export is not yet supported\n", stderr);
+                exit(2);
+            }
+        }
+#endif
+    }
 #ifdef _WIN32
     wchar_t **arguments = (wchar_t **)gak_argv;
     if (wcscmp(arguments[1], L"--galeikan-call") == 0) gak_native_call_serve_mode = 0;

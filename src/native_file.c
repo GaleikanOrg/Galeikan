@@ -384,6 +384,8 @@ int gak_native_init(void) {
         }
         if (options && wcscmp(argument, L"--allow-syscall") == 0)
             return gak_failf("--allow-syscall requires Linux x86-64");
+        if (options && wcscmp(argument, L"--case") == 0)
+            return gak_failf("native case export is not yet supported");
         filtered[kept++] = argument;
     }
     gak_argc = (uint64_t)kept;
@@ -565,6 +567,8 @@ int gak_native_init(void) {
             gak_syscall_granted = 1;
             continue;
         }
+        if (options && strcmp(argument, "--case") == 0)
+            return gak_failf("native case export is not yet supported");
         filtered[kept++] = argument;
     }
     gak_argc = (uint64_t)kept;

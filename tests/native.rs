@@ -10,6 +10,65 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn case_effect_file_examples_link_natively() {
+    if !gcc_available() { return; }
+    for (name, source) in [
+        ("audit_hunt", include_str!("../examples/audit_hunt.gak")),
+        ("hardening_audit", include_str!("../examples/hardening_audit.gak")),
+        ("section_wx", include_str!("../examples/section_wx.gak")),
+        ("relro_audit", include_str!("../examples/relro_audit.gak")),
+    ] {
+        let s = Sandbox::new();
+        let script = s.write(&format!("{name}.gak"), source);
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+    }
+}
+
+#[test]
+fn case_effect_programs_run_natively_without_silent_case_export() {
+    if !gcc_available() { return; }
+    for (name, source) in [
+        ("case_report", include_str!("../examples/case_report.gak")),
+        ("case_lineage", include_str!("../examples/case_lineage.gak")),
+        ("splice", include_str!("../examples/splice.gak")),
+        ("lab_mutations", include_str!("../examples/lab_mutations.gak")),
+    ] {
+        let s = Sandbox::new();
+        let script = s.write(&format!("{name}.gak"), source);
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(&executable).output().unwrap();
+        assert!(native.status.success(), "{name}: {}", String::from_utf8_lossy(&native.stderr));
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run").arg(&script).args(["--engine", engine]).output().unwrap();
+            assert!(output.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(native.stdout, output.stdout, "{name}/{engine}");
+        }
+        let case_path = s.0.join("native-case.json");
+        let rejected = Command::new(&executable).arg("--case").arg(&case_path).output().unwrap();
+        assert!(!rejected.status.success(), "{name} silently accepted --case");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("native case export is not yet supported"),
+            "{name}: {}", String::from_utf8_lossy(&rejected.stderr));
+        assert!(!case_path.exists(), "{name} created an incomplete case");
+        let literal = Command::new(&executable).args(["--", "--case"]).output().unwrap();
+        assert!(literal.status.success(), "{name}: --case after -- was rejected");
+    }
+    let s = Sandbox::new();
+    let script = s.write("plain.gak", "print 1\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let rejected = Command::new(&executable).args(["--case", "plain-case.json"]).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("native case export is not yet supported"));
+    let literal = Command::new(&executable).args(["--", "--case"]).output().unwrap();
+    assert!(literal.status.success(), "--case after -- was rejected");
+}
+
+#[test]
 fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
     if !gcc_available() { return; }
     fn append_member(archive: &mut Vec<u8>, name: &[u8], data: &[u8]) {
