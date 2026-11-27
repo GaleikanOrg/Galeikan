@@ -2454,6 +2454,41 @@ fn bounded_output(command: &mut Command, timeout: Duration) -> Output {
 }
 
 #[test]
+fn native_python_examples_match_interpreted_output() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    for (name, source) in [
+        ("python_state", include_str!("../examples/python_state.gak")),
+        ("python_bridge", include_str!("../examples/python_bridge.gak")),
+        ("python_bytes", include_str!("../examples/python_bytes.gak")),
+    ] {
+        let s = Sandbox::new();
+        s.write("python_state_helper.py", include_str!("../examples/python_state_helper.py"));
+        s.write("pyhelpers.py", include_str!("../examples/pyhelpers.py"));
+        let script = s.write(&format!("{name}.gak"), source);
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{name}: {}", String::from_utf8_lossy(&native.stderr));
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(native.stdout, output.stdout, "{name}/{engine}");
+        }
+    }
+}
+
+#[test]
 fn native_python_direct_print_infers_supported_result_types() {
     if !gcc_available() || !python_available() {
         return;
