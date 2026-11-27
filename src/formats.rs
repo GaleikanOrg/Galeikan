@@ -4079,6 +4079,82 @@ pub fn probe(bytes: &[u8]) -> Result<FormatReport, String> {
     }
 }
 
+pub struct PcapPacket {
+    pub start: usize,
+    pub end: usize,
+    pub timestamp_ns: u64,
+    pub original_size: u32,
+}
+
+pub struct PcapCapture {
+    pub link_type: u32,
+    pub packets: Vec<PcapPacket>,
+}
+
+pub fn pcap_capture(bytes: &[u8]) -> Result<PcapCapture, String> {
+    if bytes.len() < 24 {
+        return Err("truncated PCAP file header".into());
+    }
+    let (big, nano) = match &bytes[..4] {
+        b"\xa1\xb2\xc3\xd4" => (true, false),
+        b"\xa1\xb2\x3c\x4d" => (true, true),
+        b"\xd4\xc3\xb2\xa1" => (false, false),
+        b"\x4d\x3c\xb2\xa1" => (false, true),
+        _ => return Err("not a PCAP capture".into()),
+    };
+    let read16 = |offset: usize| -> u16 {
+        let raw: [u8; 2] = bytes[offset..offset + 2].try_into().unwrap();
+        if big { u16::from_be_bytes(raw) } else { u16::from_le_bytes(raw) }
+    };
+    let read32 = |offset: usize| -> u32 {
+        let raw: [u8; 4] = bytes[offset..offset + 4].try_into().unwrap();
+        if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) }
+    };
+    if read16(4) != 2 || read16(6) != 4 {
+        return Err("unsupported PCAP version".into());
+    }
+    let snaplen = read32(16);
+    if snaplen == 0 || snaplen > 16 * 1024 * 1024 {
+        return Err("PCAP snapshot length out of range".into());
+    }
+    let link_type = read32(20) & 0xffff;
+    let mut packets = Vec::new();
+    let mut cursor = 24_usize;
+    while cursor < bytes.len() {
+        if bytes.len() - cursor < 16 {
+            return Err("truncated PCAP packet header".into());
+        }
+        let seconds = read32(cursor) as u64;
+        let fraction = read32(cursor + 4) as u64;
+        let captured = read32(cursor + 8);
+        let original_size = read32(cursor + 12);
+        let scale = if nano { 1_000_000_000 } else { 1_000_000 };
+        if fraction >= scale {
+            return Err("invalid PCAP packet timestamp".into());
+        }
+        if captured > snaplen {
+            return Err("PCAP packet exceeds snapshot length".into());
+        }
+        let start = cursor + 16;
+        let end = start.checked_add(captured as usize)
+            .ok_or("PCAP packet size overflow")?;
+        if end > bytes.len() {
+            return Err("PCAP packet extends beyond captured Source".into());
+        }
+        if packets.len() >= 100_000 {
+            return Err("PCAP exceeds 100000 packets".into());
+        }
+        packets.push(PcapPacket {
+            start,
+            end,
+            timestamp_ns: seconds * 1_000_000_000 + fraction * if nano { 1 } else { 1_000 },
+            original_size,
+        });
+        cursor = end;
+    }
+    Ok(PcapCapture { link_type, packets })
+}
+
 pub struct ArchiveMember {
     pub name: String,
     pub start: usize,

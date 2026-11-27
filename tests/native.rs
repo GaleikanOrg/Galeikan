@@ -190,6 +190,74 @@ fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
 }
 
 #[test]
+fn pcap_packet_views_match_across_engines_and_reject_malformed_captures() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("pcap.gak", "requires { file.read }\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet capture = binary.analyze(cli.arg(0), 4096)\nlet index = cli.int(1)\nlet data = formats.pcap_data(capture, index)\nprint formats.pcap_count(capture)\nprint formats.pcap_link_type_u64(capture)\nprint formats.pcap_timestamp_ns_u64(capture, index)\nprint formats.pcap_captured_size(capture, index)\nprint formats.pcap_original_size(capture, index)\nprint bytes.to_hex(binary.extract(data, 0, 3))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (label, big, nano, expected_time) in [
+        ("little-us", false, false, 1_000_023_000_u64),
+        ("big-us", true, false, 1_000_023_000_u64),
+        ("little-ns", false, true, 1_000_000_023_u64),
+        ("big-ns", true, true, 1_000_000_023_u64),
+    ] {
+        let mut capture = Vec::new();
+        capture.extend_from_slice(match (big, nano) {
+            (true, false) => b"\xa1\xb2\xc3\xd4",
+            (true, true) => b"\xa1\xb2\x3c\x4d",
+            (false, false) => b"\xd4\xc3\xb2\xa1",
+            (false, true) => b"\x4d\x3c\xb2\xa1",
+        });
+        let mut put16 = |value: u16| capture.extend_from_slice(&if big { value.to_be_bytes() } else { value.to_le_bytes() });
+        put16(2);
+        put16(4);
+        let mut put32 = |value: u32| capture.extend_from_slice(&if big { value.to_be_bytes() } else { value.to_le_bytes() });
+        for value in [0, 0, 64, 1, 1, 23, 3, 5] { put32(value); }
+        capture.extend_from_slice(&[1, 2, 3]);
+        let path = s.0.join(format!("{label}.pcap"));
+        fs::write(&path, &capture).unwrap();
+        let expected = format!("1\n1\n{expected_time}\n3\n5\n010203\n");
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&path).arg("0").output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&path).arg("0").output().unwrap()
+            };
+            assert!(output.status.success(), "{label}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected.as_bytes(), "{label}/{engine}");
+        }
+        if label == "little-us" {
+            for (file, data, error) in [
+                ("truncated.pcap", capture[..42].to_vec(), "PCAP packet extends beyond captured Source"),
+                ("timestamp.pcap", { let mut v = capture.clone(); v[28..32].copy_from_slice(&1_000_000_u32.to_le_bytes()); v }, "invalid PCAP packet timestamp"),
+                ("snaplen.pcap", { let mut v = capture.clone(); v[16..20].copy_from_slice(&2_u32.to_le_bytes()); v }, "PCAP packet exceeds snapshot length"),
+            ] {
+                let invalid = s.0.join(file);
+                fs::write(&invalid, data).unwrap();
+                for engine in ["ast", "vm", "native"] {
+                    let output = if engine == "native" {
+                        Command::new(&executable).arg("--allow-read").arg(&s.0)
+                            .arg("--").arg(&invalid).arg("0").output().unwrap()
+                    } else {
+                        Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                            .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                            .arg("--").arg(&invalid).arg("0").output().unwrap()
+                    };
+                    assert!(!output.status.success(), "{file}/{engine}");
+                    assert!(String::from_utf8_lossy(&output.stderr).contains(error),
+                        "{file}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn elf_load_segments_match_across_engines_and_reject_bad_indices() {
     if !gcc_available() { return; }
     let s = Sandbox::new();

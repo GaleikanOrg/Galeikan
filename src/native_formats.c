@@ -6260,6 +6260,117 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
 }
 
 typedef struct {
+    uint64_t start, end, timestamp_ns, original_size;
+} GakPcapPacket;
+
+static uint32_t gak_pcap_u32(const uint8_t *bytes, int big) {
+    if (big) return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+                    ((uint32_t)bytes[2] << 8) | bytes[3];
+    return ((uint32_t)bytes[3] << 24) | ((uint32_t)bytes[2] << 16) |
+           ((uint32_t)bytes[1] << 8) | bytes[0];
+}
+
+static uint16_t gak_pcap_u16(const uint8_t *bytes, int big) {
+    return big ? (uint16_t)((bytes[0] << 8) | bytes[1])
+               : (uint16_t)((bytes[1] << 8) | bytes[0]);
+}
+
+static int gak_pcap_scan(const void *source_pointer, int64_t selected,
+                         GakPcapPacket *packet, uint64_t *count, uint64_t *link_type) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t length = source->end - source->start;
+    if (length < 24) { gak_format_fail("truncated PCAP file header"); return 0; }
+    int big, nano;
+    if (memcmp(bytes, "\xa1\xb2\xc3\xd4", 4) == 0) { big = 1; nano = 0; }
+    else if (memcmp(bytes, "\xa1\xb2\x3c\x4d", 4) == 0) { big = 1; nano = 1; }
+    else if (memcmp(bytes, "\xd4\xc3\xb2\xa1", 4) == 0) { big = 0; nano = 0; }
+    else if (memcmp(bytes, "\x4d\x3c\xb2\xa1", 4) == 0) { big = 0; nano = 1; }
+    else { gak_format_fail("not a PCAP capture"); return 0; }
+    if (gak_pcap_u16(bytes + 4, big) != 2 || gak_pcap_u16(bytes + 6, big) != 4) {
+        gak_format_fail("unsupported PCAP version"); return 0;
+    }
+    uint32_t snaplen = gak_pcap_u32(bytes + 16, big);
+    if (!snaplen || snaplen > 16u * 1024u * 1024u) {
+        gak_format_fail("PCAP snapshot length out of range"); return 0;
+    }
+    *link_type = gak_pcap_u32(bytes + 20, big) & 0xffffu;
+    uint64_t cursor = 24, found_count = 0;
+    while (cursor < length) {
+        if (length - cursor < 16) { gak_format_fail("truncated PCAP packet header"); return 0; }
+        uint64_t seconds = gak_pcap_u32(bytes + cursor, big);
+        uint64_t fraction = gak_pcap_u32(bytes + cursor + 4, big);
+        uint32_t captured = gak_pcap_u32(bytes + cursor + 8, big);
+        uint32_t original = gak_pcap_u32(bytes + cursor + 12, big);
+        if (fraction >= (nano ? 1000000000u : 1000000u)) {
+            gak_format_fail("invalid PCAP packet timestamp"); return 0;
+        }
+        if (captured > snaplen) { gak_format_fail("PCAP packet exceeds snapshot length"); return 0; }
+        uint64_t start = cursor + 16;
+        if (captured > length - start) {
+            gak_format_fail("PCAP packet extends beyond captured Source"); return 0;
+        }
+        if (found_count >= 100000) { gak_format_fail("PCAP exceeds 100000 packets"); return 0; }
+        uint64_t end = start + captured;
+        if (selected >= 0 && (uint64_t)selected == found_count) {
+            *packet = (GakPcapPacket){start, end,
+                seconds * 1000000000u + fraction * (nano ? 1u : 1000u), original};
+        }
+        found_count++;
+        cursor = end;
+    }
+    if (selected >= 0 && (uint64_t)selected >= found_count) {
+        gak_format_fail("PCAP packet index out of range"); return 0;
+    }
+    *count = found_count;
+    return 1;
+}
+
+int64_t gak_native_formats_pcap_count(const void *source) {
+    uint64_t count, link_type;
+    if (!gak_pcap_scan(source, -1, NULL, &count, &link_type)) return -1;
+    return (int64_t)count;
+}
+
+uint64_t gak_native_formats_pcap_link_type(const void *source) {
+    uint64_t count, link_type;
+    if (!gak_pcap_scan(source, -1, NULL, &count, &link_type)) return 0;
+    return link_type;
+}
+
+uint64_t gak_native_formats_pcap_number(const void *source, int64_t index, uint64_t part) {
+    GakPcapPacket packet;
+    uint64_t count, link_type;
+    if (index < 0 || !gak_pcap_scan(source, index, &packet, &count, &link_type)) {
+        if (index < 0) gak_format_fail("PCAP packet index out of range");
+        return 0;
+    }
+    if (part == 0) return packet.timestamp_ns;
+    return part == 1 ? packet.end - packet.start : packet.original_size;
+}
+
+void *gak_native_formats_pcap_data(const void *source, int64_t index) {
+    GakPcapPacket packet;
+    uint64_t count, link_type;
+    if (index < 0 || !gak_pcap_scan(source, index, &packet, &count, &link_type)) {
+        if (index < 0) gak_format_fail("PCAP packet index out of range");
+        return NULL;
+    }
+    if (packet.start == packet.end) { gak_format_fail("PCAP packet has no captured data"); return NULL; }
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, packet.start, packet.end, 0, 0);
+}
+
+typedef struct {
     const uint8_t *name;
     uint64_t name_size;
     uint64_t start;

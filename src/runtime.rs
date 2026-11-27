@@ -7270,6 +7270,30 @@ impl Runtime {
                 let source = source.as_source()?;
                 Ok(Value::Int(formats::archive_members(source.bytes())?.len() as i64))
             }
+            ("pcap_count" | "pcap_link_type_u64", [source]) => {
+                let source = source.as_source()?;
+                let capture = formats::pcap_capture(source.bytes())?;
+                Ok(if name == "pcap_count" {
+                    Value::Int(capture.packets.len() as i64)
+                } else {
+                    Value::UInt(capture.link_type as u64)
+                })
+            }
+            ("pcap_timestamp_ns_u64" | "pcap_captured_size" | "pcap_original_size" | "pcap_data", [source, index]) => {
+                let source = source.as_source()?;
+                let index = usize::try_from(index.as_int()?).map_err(|_| "PCAP packet index out of range")?;
+                let capture = formats::pcap_capture(source.bytes())?;
+                let packet = capture.packets.get(index).ok_or("PCAP packet index out of range")?;
+                Ok(match name {
+                    "pcap_timestamp_ns_u64" => Value::UInt(packet.timestamp_ns),
+                    "pcap_captured_size" => Value::Int((packet.end - packet.start) as i64),
+                    "pcap_original_size" => Value::Int(packet.original_size as i64),
+                    _ => {
+                        if packet.start == packet.end { return Err("PCAP packet has no captured data".into()); }
+                        Value::Source(Arc::new(Source::view(source.clone(), packet.start, packet.end)?))
+                    }
+                })
+            }
             ("archive_index", [source, member_name]) => {
                 let source = source.as_source()?;
                 let member_name = member_name.as_str()?;
@@ -9796,6 +9820,12 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("binary", "sha256") => (&[Type::Any], Str),
         ("formats", "probe") => (&[Source], Format),
         ("formats", "archive_count") => (&[Source], Int),
+        ("formats", "pcap_count") => (&[Source], Int),
+        ("formats", "pcap_link_type_u64") => (&[Source], UInt),
+        ("formats", "pcap_timestamp_ns_u64") => (&[Source, Int], UInt),
+        ("formats", "pcap_captured_size") => (&[Source, Int], Int),
+        ("formats", "pcap_original_size") => (&[Source, Int], Int),
+        ("formats", "pcap_data") => (&[Source, Int], Source),
         ("formats", "archive_index") => (&[Source, Str], Int),
         ("formats", "archive_name") => (&[Source, Int], Str),
         ("formats", "archive_offset_u64") => (&[Source, Int], UInt),

@@ -6,13 +6,15 @@ This is a development snapshot, not a release compatibility promise. Run from th
 galeikan check path/to/example.gak --native
 ```
 
-On the current tree, 106 of 107 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
+On the current tree, 107 of 108 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
 
 | Gap | Examples | Work needed |
 | --- | --- | --- |
 | Package dependency cannot resolve when checked as a standalone file | `package_demo/vendor/signatures/main.gak` | Check this module in its package/project context; it is not evidence of a code-generation failure. |
 
 For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 107-file scan should be repeated before claiming complete native example coverage.
+
+The PCAP inventory example passes native preflight, and its packet accessors have matching AST, VM, and native behavior on Windows and Linux for both byte orders and timestamp resolutions.
 
 Typed arithmetic propagates its expected result type into imported Python values and calls. For example, `let score: i64 = baseline + 2` can compile when `baseline` comes from `from py.helper import threshold as baseline`. A direct Python call or module value in `print` now infers supported result types; storing or further using a Python result still needs a declared Galeikan type.
 
