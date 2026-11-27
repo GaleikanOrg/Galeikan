@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 pub const MAX_READ: usize = 1024 * 1024;
@@ -42,6 +42,67 @@ pub struct Region {
     pub label: String,
     pub image_backed: bool,
     pub sharing: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub enum RegionChange {
+    Added,
+    Removed,
+    Changed,
+}
+
+pub fn region_delta<'a>(
+    before: impl IntoIterator<Item = &'a Region>,
+    after: impl IntoIterator<Item = &'a Region>,
+    change: RegionChange,
+) -> Result<Vec<Region>, String> {
+    let before: Vec<_> = before.into_iter().collect();
+    let after: Vec<_> = after.into_iter().collect();
+    if before.len() > MAX_REGIONS || after.len() > MAX_REGIONS {
+        return Err("process memory map exceeds 50000 regions".into());
+    }
+    let mut pid = None;
+    for region in before.iter().chain(after.iter()) {
+        if pid.is_some_and(|current| current != region.pid) {
+            return Err("process region snapshots belong to different pids".into());
+        }
+        pid = Some(region.pid);
+    }
+    let mut before_by_range = HashMap::with_capacity(before.len());
+    let mut after_by_range = HashMap::with_capacity(after.len());
+    for region in &before {
+        if before_by_range.insert((region.start, region.size), *region).is_some() {
+            return Err("duplicate process region range in earlier snapshot".into());
+        }
+    }
+    for region in &after {
+        if after_by_range.insert((region.start, region.size), *region).is_some() {
+            return Err("duplicate process region range in later snapshot".into());
+        }
+    }
+    let selected = match change {
+        RegionChange::Removed => &before,
+        RegionChange::Added | RegionChange::Changed => &after,
+    };
+    Ok(selected
+        .iter()
+        .filter(|region| {
+            let counterpart = match change {
+                RegionChange::Removed => after_by_range.get(&(region.start, region.size)),
+                _ => before_by_range.get(&(region.start, region.size)),
+            };
+            match change {
+                RegionChange::Added | RegionChange::Removed => counterpart.is_none(),
+                RegionChange::Changed => counterpart.is_some_and(|old| {
+                    old.access != region.access
+                        || old.label != region.label
+                        || old.image_backed != region.image_backed
+                        || old.sharing != region.sharing
+                }),
+            }
+        })
+        .map(|region| (**region).clone())
+        .collect())
 }
 
 pub fn kind(region: &Region) -> &'static str {
@@ -1174,8 +1235,30 @@ fn read_memory(_pid: u32, _address: usize, _length: usize) -> Result<Vec<u8>, St
 mod tests {
     use super::{
         executable, heap_candidates, hunt_region, kind, module_paths, pointer_refs_u64,
-        read_pointer_u64, regions, snapshot, thread_ids, writable_regions, Region, MAX_READ, MAX_SCAN,
+        read_pointer_u64, region_delta, regions, snapshot, thread_ids, writable_regions,
+        Region, RegionChange, MAX_READ, MAX_SCAN,
     };
+
+    #[test]
+    fn region_delta_distinguishes_new_removed_and_changed_mappings() {
+        let base = Region {
+            pid: 7, start: 0x1000, size: 0x1000,
+            access: "rw-".into(), label: "[heap]".into(),
+            image_backed: false, sharing: "private",
+        };
+        let removed = Region { start: 0x3000, ..base.clone() };
+        let changed = Region { access: "r-x".into(), ..base.clone() };
+        let added = Region { start: 0x5000, ..base.clone() };
+        let before = [base.clone(), removed.clone()];
+        let after = [changed.clone(), added.clone()];
+        let delta = |change| region_delta(before.iter(), after.iter(), change).unwrap();
+        assert_eq!(delta(RegionChange::Added)[0].start, added.start);
+        assert_eq!(delta(RegionChange::Removed)[0].start, removed.start);
+        assert_eq!(delta(RegionChange::Changed)[0].access, "r-x");
+        assert_eq!(delta(RegionChange::Changed).len(), 1);
+        assert!(region_delta(before.iter(), [Region { pid: 8, ..added }].iter(), RegionChange::Added).is_err());
+        assert!(region_delta([base.clone(), base].iter(), after.iter(), RegionChange::Added).is_err());
+    }
 
     #[test]
     fn pid_validation_matches_platform_identifier_width() {

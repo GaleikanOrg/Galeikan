@@ -388,6 +388,37 @@ fn windows_accepts_full_dword_process_grants_in_all_engines() {
 }
 
 #[test]
+fn process_region_delta_accepts_a_snapshot_across_engines() {
+    if !gcc_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    let script = s.write(
+        "region-delta.gak",
+        "requires { process.inspect }\nimport std.process\nlet maps = process.regions(process.self_pid())\nlet images = process.images(process.self_pid())\nprint process.count(process.added_regions(maps, maps))\nprint process.count(process.removed_regions(maps, maps))\nprint process.count(process.changed_regions(maps, maps))\nprint process.count(process.added_regions(images, maps)) > 0\nprint process.count(process.removed_regions(maps, images)) > 0\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-process", "self"])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, b"0\n0\n0\ntrue\ntrue\n");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-process", "self"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, native.stdout, "{engine}");
+    }
+}
+
+#[test]
 fn process_references_advance_within_region_across_engines() {
     let s = Sandbox::new();
     let script = s.write(

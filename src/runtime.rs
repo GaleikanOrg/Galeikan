@@ -4419,6 +4419,9 @@ impl Runtime {
                             | "non_image_executable_regions"
                             | "wx_regions"
                             | "heap_candidates"
+                            | "added_regions"
+                            | "removed_regions"
+                            | "changed_regions"
                             | "modules"
                             | "thread_ids"
                             | "children"
@@ -6021,6 +6024,28 @@ impl Runtime {
                     "heap_candidates" => process::heap_candidates(pid)?,
                     _ => process::regions(pid)?,
                 }
+                .into_iter()
+                .map(Arc::new)
+                .collect();
+                Ok(Value::Regions(Arc::new(regions)))
+            }
+            ("added_regions" | "removed_regions" | "changed_regions", [Value::Regions(before), Value::Regions(after)]) => {
+                self.check_effect(module, "process.inspect")?;
+                for region in before.iter().chain(after.iter()) {
+                    if !self.allowed_processes.contains(&region.pid) {
+                        return Err(format!("process access not allowed: {}", region.pid));
+                    }
+                }
+                let change = match name {
+                    "added_regions" => process::RegionChange::Added,
+                    "removed_regions" => process::RegionChange::Removed,
+                    _ => process::RegionChange::Changed,
+                };
+                let regions = process::region_delta(
+                    before.iter().map(AsRef::as_ref),
+                    after.iter().map(AsRef::as_ref),
+                    change,
+                )?
                 .into_iter()
                 .map(Arc::new)
                 .collect();
@@ -9940,6 +9965,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("process", "self_pid") => (&[], Int),
         ("process", "snapshot_u64") => (&[Int, UInt, Int], Source),
         ("process", "regions" | "images" | "readable_regions" | "writable_regions" | "executable_regions" | "non_image_executable_regions" | "wx_regions" | "heap_candidates") => (&[Int], Regions),
+        ("process", "added_regions" | "removed_regions" | "changed_regions") => (&[Regions, Regions], Regions),
         ("process", "modules") => (&[Int], Type::List(Some(ResultKind::Str))),
         ("process", "thread_ids" | "children") => (&[Int], Type::List(Some(ResultKind::Int))),
         ("process", "executable") => (&[Int], Str),

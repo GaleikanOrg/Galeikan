@@ -1740,6 +1740,127 @@ GakRegions *gak_native_process_regions(uint64_t pid, uint64_t filter) {
     return regions;
 }
 
+static int gak_region_range_compare(const void *left, const void *right) {
+    const GakRegion *a = *(const GakRegion *const *)left;
+    const GakRegion *b = *(const GakRegion *const *)right;
+    if (a->start != b->start) return a->start < b->start ? -1 : 1;
+    if (a->size != b->size) return a->size < b->size ? -1 : 1;
+    return 0;
+}
+
+static const GakRegion *gak_region_find(const GakRegion *const *sorted,
+                                         size_t count, const GakRegion *key) {
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        const GakRegion *candidate = sorted[middle];
+        if (candidate->start < key->start ||
+            (candidate->start == key->start && candidate->size < key->size))
+            low = middle + 1;
+        else high = middle;
+    }
+    if (low < count && sorted[low]->start == key->start &&
+        sorted[low]->size == key->size) return sorted[low];
+    return NULL;
+}
+
+static int gak_region_box_equal(const uint8_t *left, const uint8_t *right) {
+    if (!left || !right) return left == right;
+    uint64_t left_size, right_size;
+    memcpy(&left_size, left, 8);
+    memcpy(&right_size, right, 8);
+    return left_size == right_size &&
+           memcmp(left + 8, right + 8, (size_t)left_size) == 0;
+}
+
+GakRegions *gak_native_process_region_delta(const GakRegions *before,
+                                             const GakRegions *after, uint64_t change) {
+    gak_file_error = NULL;
+    if (!before || !after || before->count > GAK_MAX_REGIONS ||
+        after->count > GAK_MAX_REGIONS || change > 2) {
+        gak_failf("invalid process region snapshots");
+        return NULL;
+    }
+    uint64_t pid = 0;
+    for (int side = 0; side < 2; side++) {
+        const GakRegions *input = side ? after : before;
+        for (size_t index = 0; index < input->count; index++) {
+            const GakRegion *region = input->items[index];
+            if (!region || !gak_valid_pid(region->pid) ||
+                (pid && pid != region->pid)) {
+                gak_failf("process region snapshots belong to different pids");
+                return NULL;
+            }
+            pid = region->pid;
+        }
+    }
+    if (pid && !gak_process_allowed((uint32_t)pid)) {
+        gak_failf("process access not allowed: %llu", (unsigned long long)pid);
+        return NULL;
+    }
+    size_t before_count = (size_t)before->count;
+    size_t after_count = (size_t)after->count;
+    const GakRegion **before_index = malloc((before_count ? before_count : 1) * sizeof(*before_index));
+    const GakRegion **after_index = malloc((after_count ? after_count : 1) * sizeof(*after_index));
+    if (!before_index || !after_index) {
+        free(before_index); free(after_index);
+        gak_failf("native allocation failed");
+        return NULL;
+    }
+    for (size_t index = 0; index < before_count; index++) before_index[index] = before->items[index];
+    for (size_t index = 0; index < after_count; index++) after_index[index] = after->items[index];
+    qsort(before_index, before_count, sizeof(*before_index), gak_region_range_compare);
+    qsort(after_index, after_count, sizeof(*after_index), gak_region_range_compare);
+    for (int side = 0; side < 2; side++) {
+        const GakRegion *const *sorted = side ? after_index : before_index;
+        size_t count = side ? after_count : before_count;
+        for (size_t index = 1; index < count; index++) {
+            if (gak_region_range_compare(&sorted[index - 1], &sorted[index]) == 0) {
+                free(before_index); free(after_index);
+                gak_failf("duplicate process region range in snapshot");
+                return NULL;
+            }
+        }
+    }
+    if (!gak_account_metadata(sizeof(GakRegions))) {
+        free(before_index); free(after_index);
+        gak_failf("native metadata memory exceeds 64 MiB");
+        return NULL;
+    }
+    GakRegions *result = calloc(1, sizeof(*result));
+    if (!result) {
+        gak_file_metadata_bytes -= sizeof(GakRegions);
+        free(before_index); free(after_index);
+        gak_failf("native allocation failed");
+        return NULL;
+    }
+    const GakRegions *selected = change == 1 ? before : after;
+    const GakRegion *const *other = change == 1 ? after_index : before_index;
+    size_t other_count = change == 1 ? after_count : before_count;
+    for (size_t index = 0; index < selected->count; index++) {
+        const GakRegion *region = selected->items[index];
+        const GakRegion *match = gak_region_find(other, other_count, region);
+        int include = change == 2
+            ? match && (!gak_region_box_equal(region->access, match->access) ||
+                        !gak_region_box_equal(region->label, match->label) ||
+                        region->image_backed != match->image_backed ||
+                        !gak_region_box_equal(region->sharing, match->sharing))
+            : match == NULL;
+        if (include && gak_regions_append(result, (uint32_t)region->pid,
+                                          region->start, region->size,
+                                          (const char *)region->access + 8,
+                                          (const char *)region->label + 8,
+                                          region->image_backed,
+                                          (const char *)region->sharing + 8) != 0) {
+            gak_regions_free(result);
+            free(before_index); free(after_index);
+            return NULL;
+        }
+    }
+    free(before_index); free(after_index);
+    return result;
+}
+
 uint64_t gak_native_process_mapped_bytes(const GakRegions *regions) {
     gak_file_error = NULL;
     if (!regions || regions->count > GAK_MAX_REGIONS) {

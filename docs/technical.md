@@ -263,6 +263,7 @@ For these two functions, basic-block successors also omit direct call targets wh
 | `regions`, `images`, `readable_regions`, `writable_regions`, `executable_regions`, `non_image_executable_regions`, `wx_regions` | Enumerate mappings or filter by image backing and memory permissions, including executable non-image mappings and writable/executable mappings. |
 | `heap_candidates` | Select readable and writable, non-image-backed mappings classified as heap, anonymous, or private. These are **candidate regions**, not confirmed allocator objects or a heap dump. |
 | `count`, `mapped_bytes`, `at`, `locate`, `locate_u64` | Count regions, sum their mapped sizes as `u64`, index one, or locate a mapping containing an address. |
+| `added_regions`, `removed_regions`, `changed_regions` | Compare two `Regions` snapshots from one PID and return the later additions, earlier removals, or later mappings whose access, label, image status, or sharing changed. |
 | `pid`, `start`, `start_u64`, `end`, `end_u64`, `size`, `size_u64`, `access`, `label`, `kind`, `sharing`, `image_backed` | Inspect a region's owner, address interval, extent, access flags, label, kind, sharing classification, or image status. Prefer unsigned address and size accessors when signed `i64` cannot represent the range. |
 | `offset`, `offset_u64`, `address`, `address_u64` | Translate between a region-relative offset and address. |
 | `reference`, `resolve`, `advance_ref` | Create a checked region reference for an address, resolve it back to `u64`, or move it within the same region by a signed delta. References encode the region label, PID, start, and offset; resolving checks that prefix and the current range. |
@@ -277,6 +278,8 @@ For these two functions, basic-block successors also omit direct call targets wh
 | `pointer_path_u32`, `pointer_path_u64` | Follow 0–32 dereferences, adding each signed field offset before its read. Return the starting address and resolved addresses as `List<u64>`. Reject cycles, out-of-range addresses, and unmapped targets. |
 
 Process searches accept patterns of 1–4096 bytes; masked patterns are limited to 64 bytes. Each scan is limited to 16 MiB and 10,000 matches. Multi-region scans apply a 16 MiB aggregate cap in addition to the per-region cap. Pointer paths require every read and resolved target to remain mapped in the same authorized process. Mapping enumeration is not a snapshot of an entire process; regions can change between lookup and read, and permission grants do not override OS access controls.
+
+The region comparison functions match mappings by exact start address and size. If a mapping splits or merges, the old ranges appear as removed and the new ranges as added; `changed_regions` covers only a matching range with different metadata. Results keep the input snapshot order and are capped at 50,000 regions. Both snapshots must belong to the same granted PID. These functions compare mapping metadata only; they do not compare bytes, track allocations, or attach a debugger.
 
 The checked reference form is useful when a raw address is hard to remember. The reference below is tied to the selected mapping and can be resolved only against a matching region:
 

@@ -4584,6 +4584,22 @@ impl Codegen {
                 self.code.push_str("    mov rax, QWORD PTR [rax]\n");
                 Ok(Scalar::Int)
             }
+            ("added_regions" | "removed_regions" | "changed_regions", [before, after]) => {
+                if self.expr(before, scope)? != Scalar::Regions {
+                    return Err(format!("process.{name} expects two Regions values"));
+                }
+                let before_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", before_slot * 8).unwrap();
+                if self.expr(after, scope)? != Scalar::Regions {
+                    return Err(format!("process.{name} expects two Regions values"));
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {}\n    call gak_native_process_region_delta",
+                    self.arg0(), before_slot * 8, self.arg1(), self.arg2(),
+                    match name { "added_regions" => 0, "removed_regions" => 1, _ => 2 }).unwrap();
+                self.process_checked_result();
+                self.uses_process = true;
+                Ok(Scalar::Regions)
+            }
             ("mapped_bytes", [regions]) => {
                 if self.expr(regions, scope)? != Scalar::Regions {
                     return Err("process.mapped_bytes expects Regions".into());
