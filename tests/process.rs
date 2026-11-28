@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1103,6 +1103,71 @@ fn heap_candidates_match_across_execution_modes() {
             .output().unwrap();
         assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
         assert_eq!(native.stdout, expected);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn process_region_comparison_tracks_live_memory_in_all_engines() {
+    let source = r#"import ctypes, sys
+data = ctypes.create_string_buffer(b'GAK\x00')
+if sys.platform.startswith('linux'):
+    libc = ctypes.CDLL(None)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    assert libc.prctl(0x59616d61, ctypes.c_ulong(-1).value, 0, 0, 0) == 0
+address = ctypes.addressof(data)
+print(address, flush=True)
+sys.stdin.read(1)
+ctypes.memmove(address + 1, b'X', 1)
+print('changed', flush=True)
+sys.stdin.read(1)
+"#;
+    let Some(mut helper) = MemoryChild::spawn_source(source) else { return; };
+    let pid = helper.child.id();
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("galeikan-region-compare-{pid}-{id}"));
+    fs::create_dir_all(&root).unwrap();
+    let script = root.join("compare.gaks");
+    fs::write(&script, format!(
+        "requires {{ process.inspect }}\nimport std.binary\nimport std.bytes\nimport std.process\nfrom std.result import is_error\nfn bad_range(region: Region, baseline: Source) -> Result<Diff> = process.compare_region(region, baseline, process.size(region), 4)\nfn bad_limit(region: Region, baseline: Source, offset: i64) -> Result<Diff> = process.compare_region(region, baseline, offset, 10001)\nlet maps = process.regions({pid})\nlet region = process.locate_u64(maps, {}u64)\nlet baseline = binary.snapshot(bytes.from_hex(\"47414b00\"))\nlet offset = process.offset_u64(region, {}u64)\nlet diff = process.compare_region(region, baseline, offset, 4)\nprint is_error(bad_range(region, baseline))\nprint is_error(bad_limit(region, baseline, offset))\nprint binary.diff_count(diff)\nif binary.diff_count(diff) > 0 {{\n    print binary.diff_offsets(diff)[0]\n}} else {{\n    print -1\n}}\n",
+        helper.address, helper.address,
+    )).unwrap();
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let undeclared = root.join("undeclared.gaks");
+    fs::write(&undeclared, "import std.process\nfn delta(region: Region, baseline: Source) -> Diff = process.compare_region(region, baseline, 0, 1)\n").unwrap();
+    let checked = Command::new(galeikan).arg("check").arg(&undeclared).output().unwrap();
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("process.inspect"));
+    let executable = if Command::new("gcc").arg("--version").output().is_ok() {
+        let built = Command::new(galeikan).arg("compile").arg(&script).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        Some(PathBuf::from(String::from_utf8(built.stdout).unwrap().trim()))
+    } else { None };
+    let run = |engine: &str| {
+        if engine == "native" {
+            Command::new(executable.as_ref().unwrap()).args(["--allow-process", &pid.to_string()])
+                .output().unwrap()
+        } else {
+            Command::new(galeikan).arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-process", &pid.to_string()])
+                .output().unwrap()
+        }
+    };
+    for engine in ["ast", "vm", "native"] {
+        if engine == "native" && executable.is_none() { continue; }
+        let output = run(engine);
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"true\ntrue\n0\n-1\n", "{engine}");
+    }
+    helper.child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+    let mut acknowledgement = String::new();
+    BufReader::new(helper.child.stdout.as_mut().unwrap()).read_line(&mut acknowledgement).unwrap();
+    assert_eq!(acknowledgement.trim(), "changed");
+    for engine in ["ast", "vm", "native"] {
+        if engine == "native" && executable.is_none() { continue; }
+        let output = run(engine);
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"true\ntrue\n1\n1\n", "{engine}");
     }
     fs::remove_dir_all(root).unwrap();
 }

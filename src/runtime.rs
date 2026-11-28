@@ -4428,6 +4428,7 @@ impl Runtime {
                             | "executable"
                             | "parent_pid"
                             | "snapshot_region"
+                            | "compare_region"
                             | "snapshot_ref"
                             | "snapshot_at"
                             | "snapshot_at_u64"
@@ -6388,6 +6389,23 @@ impl Runtime {
                     region.label, region.access, length
                 );
                 Ok(Value::Source(Arc::new(Source::new(origin, label, bytes))))
+            }
+            ("compare_region", [Value::Region(region), baseline, offset, limit]) => {
+                self.check_effect(module, "process.inspect")?;
+                let baseline = baseline.as_source()?;
+                let limit = limit.as_int()?;
+                if limit < 0 { return Err("max_differences out of range".into()); }
+                if limit > MAX_HITS as i64 {
+                    return Err(format!("max_differences must be at most {MAX_HITS}"));
+                }
+                let size = i64::try_from(baseline.bytes().len())
+                    .map_err(|_| "process snapshot length out of range")?;
+                let current = self.process(module, "snapshot_region", &[
+                    Value::Region(region.clone()), Value::Int(offset.as_int()?), Value::Int(size),
+                ])?;
+                self.binary(module, "diff", &[
+                    Value::Source(baseline), current, Value::Int(limit),
+                ])
             }
             ("snapshot_ref", [Value::Region(region), reference, length]) => {
                 self.check_effect(module, "process.inspect")?;
@@ -10270,6 +10288,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("process", "access" | "label" | "kind" | "sharing") => (&[Region], Str),
         ("process", "image_backed") => (&[Region], Type::Bool),
         ("process", "snapshot_region") => (&[Region, Int, Int], Source),
+        ("process", "compare_region") => (&[Region, Source, Int, Int], Diff),
         ("process", "hunt_region") => (&[Region, Type::Any, Int, Int], Offsets),
         ("process", "hunt_regions") => (
             &[Regions, Type::Any, Int, Int],

@@ -6,13 +6,13 @@ This is a development snapshot, not a release compatibility promise. Run from th
 galeikan check path/to/example.gak --native
 ```
 
-On the current tree, 111 of 112 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
+On the current tree, 112 of 113 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
 
 | Gap | Examples | Work needed |
 | --- | --- | --- |
 | Package dependency cannot resolve when checked as a standalone file | `package_demo/vendor/signatures/main.gak` | Check this module in its package/project context; it is not evidence of a code-generation failure. |
 
-For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 112-file scan should be repeated before claiming complete native example coverage.
+For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 113-file scan should be repeated before claiming complete native example coverage.
 
 The PCAP and PCAPNG inventory examples pass native preflight. PCAP packet accessors have matching AST, VM, and native behavior on Windows and Linux for both byte orders and timestamp resolutions. PCAPNG section and packet accessors have the same cross-engine behavior for both byte orders, Enhanced and Simple Packet Blocks, multiple sections, and interface-defined timestamp resolution and offset.
 The DNS inventory passes native preflight. Indexed questions, compressed answer names, raw RDATA views, and malformed-message rejection have matching AST, VM, and native behavior on Windows and Linux.
@@ -21,6 +21,7 @@ The TLS ClientHello example passes native preflight. Record and handshake versio
 The Ethernet/IPv4/TCP/UDP packet walkthrough passes native preflight. Its header and payload accessors have matching AST, VM, and native behavior on Windows and Linux for checked VLAN, IPv4 total-length, TCP header-length, and UDP declared-length paths.
 IPv6 address, next-header, hop-limit, fragmentation metadata, and bounded extension-header payload views also compile natively. The IPv6 packet test checks AST, VM, and native parity, including malformed declared lengths.
 The glibc chunk-header accessors and bounded chunk-body view compile natively. They are format readers for known snapshot offsets; they do not identify allocator objects automatically.
+`process.compare_region` compares a saved baseline with a fresh, authorized region read. A live child-process test checks unchanged and changed bytes, bounds, and difference limits in AST, VM, and native execution on Windows and Linux.
 The existing `binary.glibc_chunk_offsets` walker now accepts an optional 32-bit layout argument in AST, VM, and native builds; the three-argument 64-bit call remains unchanged.
 
 Typed arithmetic propagates its expected result type into imported Python values and calls. For example, `let score: i64 = baseline + 2` can compile when `baseline` comes from `from py.helper import threshold as baseline`. A direct Python call or module value in `print` now infers supported result types; storing or further using a Python result still needs a declared Galeikan type.

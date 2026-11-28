@@ -1,0 +1,16 @@
+# Compare a saved byte baseline with live memory in an authorized process.
+# Run with: galeikan run examples/process_region_compare.gak --allow-process <pid> -- <pid> <address> <baseline-hex>
+requires { process.inspect }
+import std.binary
+import std.cli
+import std.process
+
+let pid = cli.int(0)
+let address = cli.int(1)
+let baseline = binary.snapshot(binary.from_hex(cli.arg(2)))
+let regions = process.regions(pid)
+let region = process.locate(regions, address)
+let offset = process.offset(region, address)
+let delta = process.compare_region(region, baseline, offset, 10000)
+print binary.diff_count(delta)
+print binary.diff_offsets(delta)

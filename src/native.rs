@@ -4978,6 +4978,31 @@ impl Codegen {
                 self.uses_process = true;
                 Ok(if regions_refs { Scalar::ListUInt } else { Scalar::Offsets })
             }
+            ("compare_region", [region, baseline, offset, limit]) => {
+                let mut slots = Vec::with_capacity(4);
+                for (argument, expected) in [
+                    (region, Scalar::Region),
+                    (baseline, Scalar::Source),
+                    (offset, Scalar::Int),
+                    (limit, Scalar::Int),
+                ] {
+                    if self.expr(argument, scope)? != expected {
+                        return Err("process.compare_region expects Region, Source, i64, i64".into());
+                    }
+                    let slot = self.reserve_slot()?;
+                    writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+                    slots.push(slot);
+                }
+                writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    test r10, r10\n    js gak_diff_limit_negative\n    cmp r10, 10000\n    ja gak_diff_limit\n    mov r11, QWORD PTR [rbp-{}]\n    mov r11, QWORD PTR [r11+24]\n    mov rax, QWORD PTR [rbp-{}]\n    sub r11, QWORD PTR [rax+16]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, r11\n    call gak_native_process_snapshot_region",
+                    slots[3] * 8, slots[1] * 8, slots[1] * 8,
+                    self.arg0(), slots[0] * 8, self.arg1(), slots[2] * 8, self.arg2()).unwrap();
+                self.process_source_result()?;
+                let current = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    mov r10, QWORD PTR [rbp-{}]\n    mov rax, QWORD PTR [rbp-{}]\n    mov rdx, QWORD PTR [rbp-{}]\n    call gak_diff_source\n    cmp rax, -1\n    je gak_diff_many",
+                    current * 8, slots[3] * 8, slots[1] * 8, current * 8).unwrap();
+                self.uses_process = true;
+                Ok(Scalar::Diff)
+            }
             (
                 "snapshot_region" | "snapshot_ref" | "snapshot_at" | "snapshot_at_u64",
                 [owner, address, length],
