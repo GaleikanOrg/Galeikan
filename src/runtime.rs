@@ -7294,6 +7294,23 @@ impl Runtime {
                     _ => Value::Source(Arc::new(Source::view(source.clone(), packet.header_size, packet.total_size)?)),
                 })
             }
+            ("ipv6_next_header" | "ipv6_hop_limit" | "ipv6_fragment_offset" |
+             "ipv6_more_fragments" | "ipv6_source" | "ipv6_destination" | "ipv6_payload", [source]) => {
+                let source = source.as_source()?;
+                let packet = formats::ipv6_packet(source.bytes())?;
+                Ok(match name {
+                    "ipv6_next_header" => Value::Int(packet.next_header as i64),
+                    "ipv6_hop_limit" => Value::Int(packet.hop_limit as i64),
+                    "ipv6_fragment_offset" => Value::Int(packet.fragment_offset as i64),
+                    "ipv6_more_fragments" => Value::Bool(packet.more_fragments),
+                    "ipv6_source" | "ipv6_destination" => {
+                        let address = if name == "ipv6_source" { packet.source } else { packet.destination };
+                        Value::Str(address.chunks_exact(2).map(|part| format!("{:02x}{:02x}", part[0], part[1]))
+                            .collect::<Vec<_>>().join(":"))
+                    }
+                    _ => Value::Source(Arc::new(Source::view(source.clone(), packet.payload_start, packet.total_size)?)),
+                })
+            }
             ("tcp_source_port" | "tcp_destination_port" | "tcp_flags_u64" | "tcp_payload" |
              "udp_source_port" | "udp_destination_port" | "udp_payload", [source]) => {
                 let source = source.as_source()?;
@@ -9893,6 +9910,10 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "ipv4_more_fragments") => (&[Source], Type::Bool),
         ("formats", "ipv4_source" | "ipv4_destination") => (&[Source], Str),
         ("formats", "ipv4_payload") => (&[Source], Source),
+        ("formats", "ipv6_next_header" | "ipv6_hop_limit" | "ipv6_fragment_offset") => (&[Source], Int),
+        ("formats", "ipv6_more_fragments") => (&[Source], Type::Bool),
+        ("formats", "ipv6_source" | "ipv6_destination") => (&[Source], Str),
+        ("formats", "ipv6_payload") => (&[Source], Source),
         ("formats", "tcp_source_port" | "tcp_destination_port" |
          "udp_source_port" | "udp_destination_port") => (&[Source], Int),
         ("formats", "tcp_flags_u64") => (&[Source], UInt),

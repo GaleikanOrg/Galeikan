@@ -292,6 +292,60 @@ fn ethernet_ipv4_tcp_udp_views_match_across_engines() {
 }
 
 #[test]
+fn ipv6_extension_views_match_across_engines() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("ipv6-frame.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet frame = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet network = formats.ethernet_payload(frame)\nlet datagram = formats.ipv6_payload(network)\nlet data = formats.udp_payload(datagram)\nprint formats.ethernet_type_u64(frame)\nprint formats.ipv6_source(network)\nprint formats.ipv6_destination(network)\nprint formats.ipv6_next_header(network)\nprint formats.ipv6_hop_limit(network)\nprint formats.ipv6_fragment_offset(network)\nprint formats.ipv6_more_fragments(network)\nprint formats.udp_source_port(datagram)\nprint formats.udp_destination_port(datagram)\nprint bytes.to_hex(binary.extract(data, 0, 4))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut frame = vec![0_u8; 14 + 40 + 8 + 8 + 12];
+    frame[12..14].copy_from_slice(&[0x86, 0xdd]);
+    frame[14] = 0x60;
+    frame[18..20].copy_from_slice(&28_u16.to_be_bytes());
+    frame[20] = 0;
+    frame[21] = 64;
+    frame[22..38].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    frame[38..54].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+    frame[54] = 44;
+    frame[62] = 17;
+    frame[70..72].copy_from_slice(&53_u16.to_be_bytes());
+    frame[72..74].copy_from_slice(&53000_u16.to_be_bytes());
+    frame[74..76].copy_from_slice(&12_u16.to_be_bytes());
+    frame[78..82].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let expected = b"34525\n2001:0db8:0000:0000:0000:0000:0000:0001\n2001:0db8:0000:0000:0000:0000:0000:0002\n17\n64\n0\nfalse\n53\n53000\ndeadbeef\n";
+    for engine in ["ast", "vm", "native"] {
+        let encoded = hex(&frame);
+        let output = if engine == "native" {
+            Command::new(&executable).arg(&encoded).output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+        };
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    for (invalid, reason) in [
+        ({ let mut v = frame.clone(); v[18..20].copy_from_slice(&29_u16.to_be_bytes()); v }, "IPv6 payload length outside captured Source"),
+        ({ let mut v = frame.clone(); v[55] = 7; v }, "IPv6 extension length outside declared payload"),
+        ({ let mut v = frame.clone(); v[54] = 51; v[55] = 0; v }, "IPv6 extension length outside declared payload"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(&invalid);
+            let output = if engine == "native" {
+                Command::new(&executable).arg(&encoded).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+            };
+            assert!(!output.status.success(), "{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcapng_sections_and_packet_blocks_match_across_engines() {
     if !gcc_available() { return; }
     fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {

@@ -4129,6 +4129,60 @@ pub fn ipv4_packet(bytes: &[u8]) -> Result<Ipv4Packet, String> {
     })
 }
 
+pub struct Ipv6Packet {
+    pub payload_start: usize,
+    pub total_size: usize,
+    pub next_header: u8,
+    pub hop_limit: u8,
+    pub fragment_offset: u16,
+    pub more_fragments: bool,
+    pub source: [u8; 16],
+    pub destination: [u8; 16],
+}
+
+pub fn ipv6_packet(bytes: &[u8]) -> Result<Ipv6Packet, String> {
+    if bytes.len() < 40 { return Err("truncated IPv6 header".into()); }
+    if bytes[0] >> 4 != 6 { return Err("not an IPv6 packet".into()); }
+    let payload_size = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let total_size = 40 + payload_size;
+    if total_size > bytes.len() { return Err("IPv6 payload length outside captured Source".into()); }
+    if payload_size == 0 && bytes[6] == 0 {
+        return Err("IPv6 jumbograms are not supported".into());
+    }
+    let mut next_header = bytes[6];
+    let mut start = 40;
+    let mut count = 0;
+    let mut fragment_offset = 0;
+    let mut more_fragments = false;
+    while matches!(next_header, 0 | 43 | 44 | 51 | 60) {
+        if count == 16 { return Err("IPv6 exceeds sixteen extension headers".into()); }
+        if total_size - start < 2 { return Err("truncated IPv6 extension header".into()); }
+        let size = match next_header {
+            44 => 8,
+            51 => (bytes[start + 1] as usize + 2) * 4,
+            _ => (bytes[start + 1] as usize + 1) * 8,
+        };
+        if size < 8 || (next_header == 51 && (size < 16 || size % 8 != 0)) || size > total_size - start {
+            return Err("IPv6 extension length outside declared payload".into());
+        }
+        if next_header == 44 {
+            let fragment = u16::from_be_bytes([bytes[start + 2], bytes[start + 3]]);
+            fragment_offset = fragment & 0xfff8;
+            more_fragments = fragment & 1 != 0;
+        }
+        next_header = bytes[start];
+        start += size;
+        count += 1;
+        if fragment_offset != 0 { break; }
+    }
+    Ok(Ipv6Packet {
+        payload_start: start, total_size, next_header, hop_limit: bytes[7],
+        fragment_offset, more_fragments,
+        source: bytes[8..24].try_into().unwrap(),
+        destination: bytes[24..40].try_into().unwrap(),
+    })
+}
+
 pub struct TransportSegment {
     pub source_port: u16,
     pub destination_port: u16,

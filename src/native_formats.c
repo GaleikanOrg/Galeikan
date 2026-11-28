@@ -6261,8 +6261,8 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
 
 typedef struct {
     uint64_t payload_start, payload_end;
-    uint64_t first, second, third;
-    uint8_t source[4], destination[4];
+    uint64_t first, second, third, fourth;
+    uint8_t source[16], destination[16];
 } GakPacketInfo;
 
 static int gak_packet_parse(const void *source_pointer, uint64_t kind, GakPacketInfo *info) {
@@ -6313,6 +6313,51 @@ static int gak_packet_parse(const void *source_pointer, uint64_t kind, GakPacket
         memcpy(info->destination, bytes + 16, 4);
         info->payload_start = header_size;
         info->payload_end = total_size;
+    } else if (kind == 4) {
+        if (length < 40) { gak_format_fail("truncated IPv6 header"); return 0; }
+        if (bytes[0] >> 4 != 6) { gak_format_fail("not an IPv6 packet"); return 0; }
+        uint64_t payload_size = ((uint16_t)bytes[4] << 8) | bytes[5];
+        uint64_t total_size = 40 + payload_size;
+        if (total_size > length) {
+            gak_format_fail("IPv6 payload length outside captured Source"); return 0;
+        }
+        if (payload_size == 0 && bytes[6] == 0) {
+            gak_format_fail("IPv6 jumbograms are not supported"); return 0;
+        }
+        uint8_t next_header = bytes[6];
+        uint64_t start = 40;
+        unsigned count = 0;
+        while (next_header == 0 || next_header == 43 || next_header == 44 ||
+               next_header == 51 || next_header == 60) {
+            if (count == 16) {
+                gak_format_fail("IPv6 exceeds sixteen extension headers"); return 0;
+            }
+            if (total_size - start < 2) {
+                gak_format_fail("truncated IPv6 extension header"); return 0;
+            }
+            uint64_t size = next_header == 44 ? 8 : next_header == 51 ?
+                ((uint64_t)bytes[start + 1] + 2) * 4 :
+                ((uint64_t)bytes[start + 1] + 1) * 8;
+            if (size < 8 || (next_header == 51 && (size < 16 || size % 8 != 0)) ||
+                size > total_size - start) {
+                gak_format_fail("IPv6 extension length outside declared payload"); return 0;
+            }
+            if (next_header == 44) {
+                uint16_t fragment = ((uint16_t)bytes[start + 2] << 8) | bytes[start + 3];
+                info->second = fragment & 0xfff8u;
+                info->third = (fragment & 1u) != 0;
+            }
+            next_header = bytes[start];
+            start += size;
+            count++;
+            if (info->second != 0) break;
+        }
+        info->first = next_header;
+        info->fourth = bytes[7];
+        memcpy(info->source, bytes + 8, 16);
+        memcpy(info->destination, bytes + 24, 16);
+        info->payload_start = start;
+        info->payload_end = total_size;
     } else if (kind == 2) {
         if (length < 20) { gak_format_fail("truncated TCP header"); return 0; }
         uint64_t header_size = (bytes[12] >> 4) * 4u;
@@ -6343,18 +6388,27 @@ static int gak_packet_parse(const void *source_pointer, uint64_t kind, GakPacket
 uint64_t gak_native_formats_packet_number(const void *source, uint64_t kind, uint64_t part) {
     GakPacketInfo info;
     if (!gak_packet_parse(source, kind, &info)) return 0;
-    return part == 0 ? info.first : part == 1 ? info.second : info.third;
+    return part == 0 ? info.first : part == 1 ? info.second : part == 2 ? info.third : info.fourth;
 }
 
-void *gak_native_formats_packet_text(const void *source, uint64_t part) {
+void *gak_native_formats_packet_text(const void *source, uint64_t part, uint64_t kind) {
     GakPacketInfo info;
-    if (!gak_packet_parse(source, 1, &info)) return NULL;
+    if (!gak_packet_parse(source, kind, &info)) return NULL;
     const uint8_t *address = part ? info.destination : info.source;
-    char text[16];
-    int size = snprintf(text, sizeof(text), "%u.%u.%u.%u",
+    char text[40];
+    int size;
+    if (kind == 4) {
+        size = snprintf(text, sizeof(text),
+            "%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
+            address[0], address[1], address[2], address[3], address[4], address[5],
+            address[6], address[7], address[8], address[9], address[10], address[11],
+            address[12], address[13], address[14], address[15]);
+    } else {
+        size = snprintf(text, sizeof(text), "%u.%u.%u.%u",
                         address[0], address[1], address[2], address[3]);
+    }
     if (size < 0 || size >= (int)sizeof(text)) {
-        gak_format_fail("invalid IPv4 address"); return NULL;
+        gak_format_fail("invalid IP address"); return NULL;
     }
     return gak_format_box(text, (size_t)size);
 }
