@@ -400,6 +400,77 @@ fn glibc_chunk_metadata_and_body_match_across_engines() {
 }
 
 #[test]
+fn glibc_next_chunk_boundary_tag_matches_across_engines() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("glibc-next.gak", "import std.binary\nimport std.cli\nimport std.formats\nlet source = binary.snapshot(binary.from_hex(cli.arg(0)))\nprint formats.glibc_chunk_next_prev_inuse(source, 0, cli.int(1))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    for bits in [32, 64] {
+        let size = if bits == 32 { 16_usize } else { 32_usize };
+        let word = if bits == 32 { 4_usize } else { 8_usize };
+        for next_inuse in [false, true] {
+            let mut bytes = vec![0_u8; size * 2];
+            for index in 0..word {
+                bytes[word + index] = (size >> (index * 8)) as u8;
+                bytes[size + word + index] = ((size | next_inuse as usize) >> (index * 8)) as u8;
+            }
+            let encoded = hex(&bytes);
+            let expected: &[u8] = if next_inuse { b"true\n" } else { b"false\n" };
+            for engine in ["ast", "vm", "native"] {
+                let output = if engine == "native" {
+                    Command::new(&executable).args([&encoded, &bits.to_string()]).output().unwrap()
+                } else {
+                    Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                        .args(["--engine", engine, "--", &encoded, &bits.to_string()]).output().unwrap()
+                };
+                assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+                assert_eq!(output.stdout, expected, "{engine}, {bits}");
+            }
+            let missing_next = hex(&bytes[..size]);
+            for engine in ["ast", "vm", "native"] {
+                let output = if engine == "native" {
+                    Command::new(&executable).args([&missing_next, &bits.to_string()]).output().unwrap()
+                } else {
+                    Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                        .args(["--engine", engine, "--", &missing_next, &bits.to_string()]).output().unwrap()
+                };
+                assert!(!output.status.success(), "{engine}, {bits}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("truncated glibc chunk header"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            }
+            let mut malformed_next = bytes.clone();
+            malformed_next[size + word..size + 2 * word].fill(0);
+            let malformed_next = hex(&malformed_next);
+            for engine in ["ast", "vm", "native"] {
+                let output = if engine == "native" {
+                    Command::new(&executable).args([&malformed_next, &bits.to_string()]).output().unwrap()
+                } else {
+                    Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                        .args(["--engine", engine, "--", &malformed_next, &bits.to_string()]).output().unwrap()
+                };
+                assert!(!output.status.success(), "{engine}, {bits}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("invalid glibc chunk size"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            }
+            let mut mmap_chunk = bytes.clone();
+            mmap_chunk[word] |= 2;
+            let mmap_chunk = hex(&mmap_chunk);
+            for engine in ["ast", "vm", "native"] {
+                let output = if engine == "native" {
+                    Command::new(&executable).args([&mmap_chunk, &bits.to_string()]).output().unwrap()
+                } else {
+                    Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                        .args(["--engine", engine, "--", &mmap_chunk, &bits.to_string()]).output().unwrap()
+                };
+                assert!(!output.status.success(), "{engine}, {bits}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("mmap glibc chunk has no adjacent chunk"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+    }
+}
+
+#[test]
 fn dns_packet_views_match_across_engines() {
     if !gcc_available() { return; }
     let s = Sandbox::new();

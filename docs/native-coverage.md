@@ -21,6 +21,7 @@ The TLS ClientHello example passes native preflight. Record and handshake versio
 The Ethernet/IPv4/TCP/UDP packet walkthrough passes native preflight. Its header and payload accessors have matching AST, VM, and native behavior on Windows and Linux for checked VLAN, IPv4 total-length, TCP header-length, and UDP declared-length paths.
 IPv6 address, next-header, hop-limit, fragmentation metadata, and bounded extension-header payload views also compile natively. The IPv6 packet test checks AST, VM, and native parity, including malformed declared lengths.
 The glibc chunk-header accessors and bounded chunk-body view compile natively. They are format readers for known snapshot offsets; they do not identify allocator objects automatically.
+`formats.glibc_chunk_next_prev_inuse` also compiles natively. It checks the next captured chunk header, but a set bit does not establish that the current chunk is allocated.
 `process.compare_region` compares a saved baseline with a fresh, authorized region read. A live child-process test checks unchanged and changed bytes, bounds, and difference limits in AST, VM, and native execution on Windows and Linux.
 The existing `binary.glibc_chunk_offsets` walker now accepts an optional 32-bit layout argument in AST, VM, and native builds; the three-argument 64-bit call remains unchanged.
 

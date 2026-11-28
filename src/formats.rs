@@ -4222,6 +4222,19 @@ pub fn glibc_chunk(bytes: &[u8], offset: i64, bitness: i64) -> Result<GlibcChunk
     })
 }
 
+/// Read the next chunk's PREV_INUSE bit. A clear bit indicates the current chunk
+/// is free in the boundary-tag chain; a set bit does not prove allocation,
+/// because glibc can retain it for tcache and fastbin entries.
+pub fn glibc_chunk_next_prev_inuse(bytes: &[u8], offset: i64, bitness: i64) -> Result<bool, String> {
+    let current = glibc_chunk(bytes, offset, bitness)?;
+    if current.flags & 2 != 0 {
+        return Err("mmap glibc chunk has no adjacent chunk".into());
+    }
+    let next_offset = i64::try_from(current.body_end).map_err(|_| "glibc chunk size out of range")?;
+    let next = glibc_chunk(bytes, next_offset, bitness)?;
+    Ok(next.flags & 1 != 0)
+}
+
 pub struct TransportSegment {
     pub source_port: u16,
     pub destination_port: u16,

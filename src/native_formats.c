@@ -6826,6 +6826,20 @@ uint64_t gak_native_formats_glibc_chunk_number(const void *source, int64_t offse
     return part == 0 ? chunk.size : part == 1 ? chunk.previous_size : chunk.flags;
 }
 
+uint64_t gak_native_formats_glibc_chunk_next_prev_inuse(const void *source, int64_t offset,
+                                                          int64_t bitness) {
+    GakGlibcChunk current, next;
+    if (!gak_glibc_chunk_parse(source, offset, bitness, &current)) return 0;
+    if (current.flags & 2) {
+        gak_format_fail("mmap glibc chunk has no adjacent chunk"); return 0;
+    }
+    if (current.body_end > INT64_MAX) {
+        gak_format_fail("glibc chunk size out of range"); return 0;
+    }
+    if (!gak_glibc_chunk_parse(source, (int64_t)current.body_end, bitness, &next)) return 0;
+    return next.flags & 1;
+}
+
 void *gak_native_formats_glibc_chunk_body(const void *source, int64_t offset,
                                           int64_t bitness) {
     GakGlibcChunk chunk;

@@ -7321,6 +7321,12 @@ impl Runtime {
                     }
                 })
             }
+            ("glibc_chunk_next_prev_inuse", [source, offset, bitness]) => {
+                let source = source.as_source()?;
+                Ok(Value::Bool(formats::glibc_chunk_next_prev_inuse(
+                    source.bytes(), offset.as_int()?, bitness.as_int()?,
+                )?))
+            }
             ("dns_id_u64" | "dns_flags_u64" | "dns_question_count" | "dns_answer_count", [source]) => {
                 let source = source.as_source()?;
                 let message = formats::dns_message(source.bytes())?;
@@ -10024,6 +10030,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
          "glibc_chunk_flags_u64") => (&[Source, Int, Int], UInt),
         ("formats", "glibc_chunk_body") => (&[Source, Int, Int], Source),
+        ("formats", "glibc_chunk_next_prev_inuse") => (&[Source, Int, Int], Bool),
         ("formats", "dns_id_u64" | "dns_flags_u64") => (&[Source], UInt),
         ("formats", "dns_question_count" | "dns_answer_count") => (&[Source], Int),
         ("formats", "dns_question_name" | "dns_answer_name") => (&[Source, Int], Str),

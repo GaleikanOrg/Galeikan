@@ -5382,7 +5382,8 @@ impl Codegen {
                 return Ok(Scalar::UInt);
             }
             ("glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
-             "glibc_chunk_flags_u64" | "glibc_chunk_body", [source, offset, bitness]) => {
+             "glibc_chunk_flags_u64" | "glibc_chunk_body" |
+             "glibc_chunk_next_prev_inuse", [source, offset, bitness]) => {
                 let mut slots = Vec::new();
                 for (expr, expected) in [(source, Scalar::Source), (offset, Scalar::Int), (bitness, Scalar::Int)] {
                     if self.expr(expr, scope)? != expected {
@@ -5398,6 +5399,12 @@ impl Codegen {
                 if name == "glibc_chunk_body" {
                     self.code.push_str("    call gak_native_formats_glibc_chunk_body\n");
                     return self.formats_range_result();
+                }
+                if name == "glibc_chunk_next_prev_inuse" {
+                    self.code.push_str("    call gak_native_formats_glibc_chunk_next_prev_inuse\n");
+                    let ready = self.label();
+                    writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Bool);
                 }
                 let part = match name {
                     "glibc_chunk_size_u64" => 0,
