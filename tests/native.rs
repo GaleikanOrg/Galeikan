@@ -190,6 +190,108 @@ fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
 }
 
 #[test]
+fn ethernet_ipv4_tcp_udp_views_match_across_engines() {
+    if !gcc_available() { return; }
+    fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
+    let s = Sandbox::new();
+    let tcp_script = s.write("tcp-frame.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet frame = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet network = formats.ethernet_payload(frame)\nlet segment = formats.ipv4_payload(network)\nlet data = formats.tcp_payload(segment)\nprint formats.ethernet_type_u64(frame)\nprint formats.ipv4_source(network)\nprint formats.ipv4_destination(network)\nprint formats.ipv4_protocol(network)\nprint formats.ipv4_fragment_offset(network)\nprint formats.ipv4_more_fragments(network)\nprint formats.tcp_source_port(segment)\nprint formats.tcp_destination_port(segment)\nprint formats.tcp_flags_u64(segment)\nprint bytes.to_hex(binary.extract(data, 0, 3))\n");
+    let udp_script = s.write("udp-frame.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet frame = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet network = formats.ethernet_payload(frame)\nlet datagram = formats.ipv4_payload(network)\nlet data = formats.udp_payload(datagram)\nprint formats.ethernet_type_u64(frame)\nprint formats.ipv4_source(network)\nprint formats.ipv4_destination(network)\nprint formats.ipv4_protocol(network)\nprint formats.udp_source_port(datagram)\nprint formats.udp_destination_port(datagram)\nprint bytes.to_hex(binary.extract(data, 0, 4))\n");
+    let compile = |script: &Path| {
+        let built = s.compile(script);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        PathBuf::from(String::from_utf8(built.stdout).unwrap().trim())
+    };
+    let tcp_executable = compile(&tcp_script);
+    let udp_executable = compile(&udp_script);
+    let mut tcp = vec![0_u8; 18 + 43];
+    tcp[12..18].copy_from_slice(&[0x81, 0x00, 0, 1, 0x08, 0x00]);
+    tcp[18] = 0x45;
+    tcp[20..22].copy_from_slice(&43_u16.to_be_bytes());
+    tcp[26] = 64;
+    tcp[27] = 6;
+    tcp[30..34].copy_from_slice(&[192, 0, 2, 1]);
+    tcp[34..38].copy_from_slice(&[198, 51, 100, 2]);
+    tcp[38..40].copy_from_slice(&12345_u16.to_be_bytes());
+    tcp[40..42].copy_from_slice(&443_u16.to_be_bytes());
+    tcp[50] = 0x50;
+    tcp[51] = 0x18;
+    tcp[58..61].copy_from_slice(b"GAK");
+    let mut udp = vec![0_u8; 14 + 32 + 4];
+    udp[12..14].copy_from_slice(&[0x08, 0x00]);
+    udp[14] = 0x45;
+    udp[16..18].copy_from_slice(&32_u16.to_be_bytes());
+    udp[22] = 64;
+    udp[23] = 17;
+    udp[26..30].copy_from_slice(&[203, 0, 113, 7]);
+    udp[30..34].copy_from_slice(&[192, 0, 2, 8]);
+    udp[34..36].copy_from_slice(&53_u16.to_be_bytes());
+    udp[36..38].copy_from_slice(&53000_u16.to_be_bytes());
+    udp[38..40].copy_from_slice(&12_u16.to_be_bytes());
+    udp[42..46].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+    for (script, executable, bytes, expected) in [
+        (&tcp_script, &tcp_executable, &tcp, "2048\n192.0.2.1\n198.51.100.2\n6\n0\nfalse\n12345\n443\n24\n47414b\n"),
+        (&udp_script, &udp_executable, &udp, "2048\n203.0.113.7\n192.0.2.8\n17\n53\n53000\ndeadbeef\n"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(bytes);
+            let output = if engine == "native" {
+                Command::new(executable).arg(&encoded).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(script)
+                    .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+            };
+            assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected.as_bytes(), "{engine}");
+        }
+    }
+    let walkthrough = s.write("packet_walk.gak", include_str!("../examples/packet_walk.gak"));
+    let walkthrough_executable = compile(&walkthrough);
+    let mut capture = vec![0_u8; 24];
+    capture[..4].copy_from_slice(b"\xd4\xc3\xb2\xa1");
+    capture[4..8].copy_from_slice(&[2, 0, 4, 0]);
+    capture[16..20].copy_from_slice(&64_u32.to_le_bytes());
+    capture[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    for value in [1_u32, 0, tcp.len() as u32, tcp.len() as u32] {
+        capture.extend_from_slice(&value.to_le_bytes());
+    }
+    capture.extend_from_slice(&tcp);
+    let capture_path = s.0.join("walk.pcap");
+    fs::write(&capture_path, capture).unwrap();
+    let expected = b"2048\n192.0.2.1\n198.51.100.2\n6\n0\nfalse\n12345\n443\n24\n3\n";
+    for engine in ["ast", "vm", "native"] {
+        let output = if engine == "native" {
+            Command::new(&walkthrough_executable).arg("--allow-read").arg(&s.0)
+                .arg("--").arg(&capture_path).arg("0").output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&walkthrough)
+                .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                .arg("--").arg(&capture_path).arg("0").output().unwrap()
+        };
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    for (script, executable, bytes, error) in [
+        (&tcp_script, &tcp_executable, tcp[..13].to_vec(), "truncated Ethernet header"),
+        (&tcp_script, &tcp_executable, { let mut v = tcp.clone(); v[20..22].copy_from_slice(&44_u16.to_be_bytes()); v }, "IPv4 total length outside captured Source"),
+        (&tcp_script, &tcp_executable, { let mut v = tcp.clone(); v[50] = 0x40; v }, "invalid TCP header length"),
+        (&udp_script, &udp_executable, { let mut v = udp.clone(); v[38..40].copy_from_slice(&13_u16.to_be_bytes()); v }, "UDP length outside captured Source"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(&bytes);
+            let output = if engine == "native" {
+                Command::new(executable).arg(&encoded).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(script)
+                    .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+            };
+            assert!(!output.status.success(), "{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(error),
+                "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcapng_sections_and_packet_blocks_match_across_engines() {
     if !gcc_available() { return; }
     fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {

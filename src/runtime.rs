@@ -7270,6 +7270,45 @@ impl Runtime {
                 let source = source.as_source()?;
                 Ok(Value::Int(formats::archive_members(source.bytes())?.len() as i64))
             }
+            ("ethernet_type_u64" | "ethernet_payload", [source]) => {
+                let source = source.as_source()?;
+                let frame = formats::ethernet_frame(source.bytes())?;
+                Ok(if name == "ethernet_type_u64" {
+                    Value::UInt(frame.ether_type as u64)
+                } else {
+                    Value::Source(Arc::new(Source::view(source.clone(), frame.payload_start, source.bytes().len())?))
+                })
+            }
+            ("ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
+             "ipv4_source" | "ipv4_destination" | "ipv4_payload", [source]) => {
+                let source = source.as_source()?;
+                let packet = formats::ipv4_packet(source.bytes())?;
+                Ok(match name {
+                    "ipv4_protocol" => Value::Int(packet.protocol as i64),
+                    "ipv4_fragment_offset" => Value::Int(packet.fragment_offset as i64),
+                    "ipv4_more_fragments" => Value::Bool(packet.more_fragments),
+                    "ipv4_source" | "ipv4_destination" => {
+                        let address = if name == "ipv4_source" { packet.source } else { packet.destination };
+                        Value::Str(format!("{}.{}.{}.{}", address[0], address[1], address[2], address[3]))
+                    }
+                    _ => Value::Source(Arc::new(Source::view(source.clone(), packet.header_size, packet.total_size)?)),
+                })
+            }
+            ("tcp_source_port" | "tcp_destination_port" | "tcp_flags_u64" | "tcp_payload" |
+             "udp_source_port" | "udp_destination_port" | "udp_payload", [source]) => {
+                let source = source.as_source()?;
+                let segment = if name.starts_with("tcp_") {
+                    formats::tcp_segment(source.bytes())?
+                } else {
+                    formats::udp_datagram(source.bytes())?
+                };
+                Ok(match name {
+                    "tcp_source_port" | "udp_source_port" => Value::Int(segment.source_port as i64),
+                    "tcp_destination_port" | "udp_destination_port" => Value::Int(segment.destination_port as i64),
+                    "tcp_flags_u64" => Value::UInt(segment.tcp_flags as u64),
+                    _ => Value::Source(Arc::new(Source::view(source.clone(), segment.payload_start, segment.payload_end)?)),
+                })
+            }
             ("pcap_count" | "pcap_link_type_u64", [source]) => {
                 let source = source.as_source()?;
                 let capture = formats::pcap_capture(source.bytes())?;
@@ -9848,6 +9887,16 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "probe") => (&[Source], Format),
         ("formats", "archive_count") => (&[Source], Int),
         ("formats", "pcap_count") => (&[Source], Int),
+        ("formats", "ethernet_type_u64") => (&[Source], UInt),
+        ("formats", "ethernet_payload") => (&[Source], Source),
+        ("formats", "ipv4_protocol" | "ipv4_fragment_offset") => (&[Source], Int),
+        ("formats", "ipv4_more_fragments") => (&[Source], Type::Bool),
+        ("formats", "ipv4_source" | "ipv4_destination") => (&[Source], Str),
+        ("formats", "ipv4_payload") => (&[Source], Source),
+        ("formats", "tcp_source_port" | "tcp_destination_port" |
+         "udp_source_port" | "udp_destination_port") => (&[Source], Int),
+        ("formats", "tcp_flags_u64") => (&[Source], UInt),
+        ("formats", "tcp_payload" | "udp_payload") => (&[Source], Source),
         ("formats", "pcapng_count") => (&[Source], Int),
         ("formats", "pcapng_link_type_u64") => (&[Source, Int], UInt),
         ("formats", "pcapng_interface_u64") => (&[Source, Int], UInt),

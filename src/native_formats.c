@@ -6260,6 +6260,114 @@ void *gak_native_formats_signal_field(const void *value, const void *name) {
 }
 
 typedef struct {
+    uint64_t payload_start, payload_end;
+    uint64_t first, second, third;
+    uint8_t source[4], destination[4];
+} GakPacketInfo;
+
+static int gak_packet_parse(const void *source_pointer, uint64_t kind, GakPacketInfo *info) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t length = source->end - source->start;
+    memset(info, 0, sizeof(*info));
+    if (kind == 0) {
+        if (length < 14) { gak_format_fail("truncated Ethernet header"); return 0; }
+        uint16_t ether_type = ((uint16_t)bytes[12] << 8) | bytes[13];
+        uint64_t start = 14;
+        unsigned tags = 0;
+        while (ether_type == 0x8100 || ether_type == 0x88a8 || ether_type == 0x9100) {
+            if (tags >= 4) { gak_format_fail("Ethernet exceeds four VLAN tags"); return 0; }
+            if (length - start < 4) { gak_format_fail("truncated Ethernet VLAN tag"); return 0; }
+            ether_type = ((uint16_t)bytes[start + 2] << 8) | bytes[start + 3];
+            start += 4;
+            tags++;
+        }
+        if (ether_type < 0x0600) { gak_format_fail("Ethernet II EtherType required"); return 0; }
+        info->first = ether_type;
+        info->payload_start = start;
+        info->payload_end = length;
+    } else if (kind == 1) {
+        if (length < 20) { gak_format_fail("truncated IPv4 header"); return 0; }
+        if (bytes[0] >> 4 != 4) { gak_format_fail("not an IPv4 packet"); return 0; }
+        uint64_t header_size = (bytes[0] & 15u) * 4u;
+        if (header_size < 20 || header_size > length) {
+            gak_format_fail("invalid IPv4 header length"); return 0;
+        }
+        uint64_t total_size = ((uint16_t)bytes[2] << 8) | bytes[3];
+        if (total_size < header_size || total_size > length) {
+            gak_format_fail("IPv4 total length outside captured Source"); return 0;
+        }
+        uint16_t fragment = ((uint16_t)bytes[6] << 8) | bytes[7];
+        info->first = bytes[9];
+        info->second = (fragment & 0x1fffu) * 8u;
+        info->third = (fragment & 0x2000u) != 0;
+        memcpy(info->source, bytes + 12, 4);
+        memcpy(info->destination, bytes + 16, 4);
+        info->payload_start = header_size;
+        info->payload_end = total_size;
+    } else if (kind == 2) {
+        if (length < 20) { gak_format_fail("truncated TCP header"); return 0; }
+        uint64_t header_size = (bytes[12] >> 4) * 4u;
+        if (header_size < 20 || header_size > length) {
+            gak_format_fail("invalid TCP header length"); return 0;
+        }
+        info->first = ((uint16_t)bytes[0] << 8) | bytes[1];
+        info->second = ((uint16_t)bytes[2] << 8) | bytes[3];
+        info->third = bytes[13];
+        info->payload_start = header_size;
+        info->payload_end = length;
+    } else if (kind == 3) {
+        if (length < 8) { gak_format_fail("truncated UDP header"); return 0; }
+        uint64_t declared = ((uint16_t)bytes[4] << 8) | bytes[5];
+        if (declared < 8 || declared > length) {
+            gak_format_fail("UDP length outside captured Source"); return 0;
+        }
+        info->first = ((uint16_t)bytes[0] << 8) | bytes[1];
+        info->second = ((uint16_t)bytes[2] << 8) | bytes[3];
+        info->payload_start = 8;
+        info->payload_end = declared;
+    } else {
+        gak_format_fail("unknown packet format"); return 0;
+    }
+    return 1;
+}
+
+uint64_t gak_native_formats_packet_number(const void *source, uint64_t kind, uint64_t part) {
+    GakPacketInfo info;
+    if (!gak_packet_parse(source, kind, &info)) return 0;
+    return part == 0 ? info.first : part == 1 ? info.second : info.third;
+}
+
+void *gak_native_formats_packet_text(const void *source, uint64_t part) {
+    GakPacketInfo info;
+    if (!gak_packet_parse(source, 1, &info)) return NULL;
+    const uint8_t *address = part ? info.destination : info.source;
+    char text[16];
+    int size = snprintf(text, sizeof(text), "%u.%u.%u.%u",
+                        address[0], address[1], address[2], address[3]);
+    if (size < 0 || size >= (int)sizeof(text)) {
+        gak_format_fail("invalid IPv4 address"); return NULL;
+    }
+    return gak_format_box(text, (size_t)size);
+}
+
+void *gak_native_formats_packet_payload(const void *source, uint64_t kind) {
+    GakPacketInfo info;
+    if (!gak_packet_parse(source, kind, &info)) return NULL;
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, info.payload_start, info.payload_end, 0, 0);
+}
+
+typedef struct {
     uint64_t start, end, timestamp_ns, original_size;
 } GakPcapPacket;
 

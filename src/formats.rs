@@ -4079,6 +4079,86 @@ pub fn probe(bytes: &[u8]) -> Result<FormatReport, String> {
     }
 }
 
+pub struct EthernetFrame {
+    pub ether_type: u16,
+    pub payload_start: usize,
+}
+
+pub fn ethernet_frame(bytes: &[u8]) -> Result<EthernetFrame, String> {
+    if bytes.len() < 14 { return Err("truncated Ethernet header".into()); }
+    let mut ether_type = u16::from_be_bytes([bytes[12], bytes[13]]);
+    let mut payload_start = 14_usize;
+    let mut tags = 0;
+    while matches!(ether_type, 0x8100 | 0x88a8 | 0x9100) {
+        if tags >= 4 { return Err("Ethernet exceeds four VLAN tags".into()); }
+        if bytes.len() - payload_start < 4 { return Err("truncated Ethernet VLAN tag".into()); }
+        ether_type = u16::from_be_bytes([bytes[payload_start + 2], bytes[payload_start + 3]]);
+        payload_start += 4;
+        tags += 1;
+    }
+    if ether_type < 0x0600 { return Err("Ethernet II EtherType required".into()); }
+    Ok(EthernetFrame { ether_type, payload_start })
+}
+
+pub struct Ipv4Packet {
+    pub header_size: usize,
+    pub total_size: usize,
+    pub protocol: u8,
+    pub fragment_offset: u16,
+    pub more_fragments: bool,
+    pub source: [u8; 4],
+    pub destination: [u8; 4],
+}
+
+pub fn ipv4_packet(bytes: &[u8]) -> Result<Ipv4Packet, String> {
+    if bytes.len() < 20 { return Err("truncated IPv4 header".into()); }
+    if bytes[0] >> 4 != 4 { return Err("not an IPv4 packet".into()); }
+    let header_size = ((bytes[0] & 0x0f) as usize) * 4;
+    if header_size < 20 || header_size > bytes.len() { return Err("invalid IPv4 header length".into()); }
+    let total_size = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+    if total_size < header_size || total_size > bytes.len() {
+        return Err("IPv4 total length outside captured Source".into());
+    }
+    let fragment = u16::from_be_bytes([bytes[6], bytes[7]]);
+    Ok(Ipv4Packet {
+        header_size, total_size, protocol: bytes[9],
+        fragment_offset: (fragment & 0x1fff) * 8,
+        more_fragments: fragment & 0x2000 != 0,
+        source: bytes[12..16].try_into().unwrap(),
+        destination: bytes[16..20].try_into().unwrap(),
+    })
+}
+
+pub struct TransportSegment {
+    pub source_port: u16,
+    pub destination_port: u16,
+    pub payload_start: usize,
+    pub payload_end: usize,
+    pub tcp_flags: u8,
+}
+
+pub fn tcp_segment(bytes: &[u8]) -> Result<TransportSegment, String> {
+    if bytes.len() < 20 { return Err("truncated TCP header".into()); }
+    let header_size = ((bytes[12] >> 4) as usize) * 4;
+    if header_size < 20 || header_size > bytes.len() { return Err("invalid TCP header length".into()); }
+    Ok(TransportSegment {
+        source_port: u16::from_be_bytes([bytes[0], bytes[1]]),
+        destination_port: u16::from_be_bytes([bytes[2], bytes[3]]),
+        payload_start: header_size, payload_end: bytes.len(), tcp_flags: bytes[13],
+    })
+}
+
+pub fn udp_datagram(bytes: &[u8]) -> Result<TransportSegment, String> {
+    if bytes.len() < 8 { return Err("truncated UDP header".into()); }
+    let length = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    if length < 8 || length > bytes.len() { return Err("UDP length outside captured Source".into()); }
+    Ok(TransportSegment {
+        source_port: u16::from_be_bytes([bytes[0], bytes[1]]),
+        destination_port: u16::from_be_bytes([bytes[2], bytes[3]]),
+        payload_start: 8, payload_end: length, tcp_flags: 0,
+    })
+}
+
 pub struct PcapPacket {
     pub start: usize,
     pub end: usize,

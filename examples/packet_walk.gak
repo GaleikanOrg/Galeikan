@@ -1,0 +1,22 @@
+requires { file.read }
+import std.binary
+import std.cli
+import std.formats
+
+# Inspect one unfragmented Ethernet/IPv4/TCP packet in a classic PCAP capture.
+let capture = binary.analyze(cli.arg(0), 16777216)
+let frame = formats.pcap_data(capture, cli.int(1))
+let packet = formats.ethernet_payload(frame)
+let segment = formats.ipv4_payload(packet)
+let payload = formats.tcp_payload(segment)
+
+print formats.ethernet_type_u64(frame)
+print formats.ipv4_source(packet)
+print formats.ipv4_destination(packet)
+print formats.ipv4_protocol(packet)
+print formats.ipv4_fragment_offset(packet)
+print formats.ipv4_more_fragments(packet)
+print formats.tcp_source_port(segment)
+print formats.tcp_destination_port(segment)
+print formats.tcp_flags_u64(segment)
+print binary.size(payload)

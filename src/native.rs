@@ -5249,6 +5249,44 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("ethernet_type_u64" | "ethernet_payload" |
+             "ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
+             "ipv4_source" | "ipv4_destination" | "ipv4_payload" |
+             "tcp_source_port" | "tcp_destination_port" | "tcp_flags_u64" | "tcp_payload" |
+             "udp_source_port" | "udp_destination_port" | "udp_payload", [source]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                self.uses_formats = true;
+                let kind = if name.starts_with("ethernet_") { 0 }
+                    else if name.starts_with("ipv4_") { 1 }
+                    else if name.starts_with("tcp_") { 2 } else { 3 };
+                writeln!(self.code, "    mov {}, rax", self.arg0()).unwrap();
+                if name.ends_with("_payload") {
+                    writeln!(self.code, "    mov {}, {kind}\n    call gak_native_formats_packet_payload", self.arg1()).unwrap();
+                    return self.formats_range_result();
+                }
+                if matches!(name, "ipv4_source" | "ipv4_destination") {
+                    let part = u8::from(name == "ipv4_destination");
+                    writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_packet_text", self.arg1()).unwrap();
+                    let ready = self.label();
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                let part = match name {
+                    "ipv4_fragment_offset" | "tcp_destination_port" | "udp_destination_port" => 1,
+                    "ipv4_more_fragments" | "tcp_flags_u64" => 2,
+                    _ => 0,
+                };
+                writeln!(self.code, "    mov {}, {kind}\n    mov {}, {part}\n    call gak_native_formats_packet_number", self.arg1(), self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(match name {
+                    "ethernet_type_u64" | "tcp_flags_u64" => Scalar::UInt,
+                    "ipv4_more_fragments" => Scalar::Bool,
+                    _ => Scalar::Int,
+                });
+            }
             ("pcapng_count", [source]) => {
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err("formats.pcapng_count expects Source".into());
