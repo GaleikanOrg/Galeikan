@@ -19,6 +19,7 @@ The PCAP and PCAPNG inventory examples pass native preflight. PCAP packet access
 The Ethernet/IPv4/TCP/UDP packet walkthrough passes native preflight. Its header and payload accessors have matching AST, VM, and native behavior on Windows and Linux for checked VLAN, IPv4 total-length, TCP header-length, and UDP declared-length paths.
 IPv6 address, next-header, hop-limit, fragmentation metadata, and bounded extension-header payload views also compile natively. The IPv6 packet test checks AST, VM, and native parity, including malformed declared lengths.
 The glibc chunk-header accessors and bounded chunk-body view compile natively. They are format readers for known snapshot offsets; they do not identify allocator objects automatically.
+The existing `binary.glibc_chunk_offsets` walker now accepts an optional 32-bit layout argument in AST, VM, and native builds; the three-argument 64-bit call remains unchanged.
 
 Typed arithmetic propagates its expected result type into imported Python values and calls. For example, `let score: i64 = baseline + 2` can compile when `baseline` comes from `from py.helper import threshold as baseline`. A direct Python call or module value in `print` now infers supported result types; storing or further using a Python result still needs a declared Galeikan type.
 

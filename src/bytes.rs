@@ -44,6 +44,29 @@ pub fn glibc_chunk_offsets(bytes: &[u8], start: i64, max_chunks: i64) -> Result<
     Ok(offsets)
 }
 
+/// The four-argument Galeikan overload also accepts captured 32-bit glibc chunks.
+pub fn glibc_chunk_offsets_bits(bytes: &[u8], start: i64, max_chunks: i64,
+                                bitness: i64) -> Result<Vec<usize>, String> {
+    if bitness == 64 { return glibc_chunk_offsets(bytes, start, max_chunks); }
+    if bitness != 32 { return Err("glibc chunk bitness must be 32 or 64".into()); }
+    let mut offset = usize::try_from(start).map_err(|_| "offset must not be negative")?;
+    if offset > bytes.len() { return Err("out of bounds".into()); }
+    if !(0..=4096).contains(&max_chunks) {
+        return Err("glibc chunk count must be between 0 and 4096".into());
+    }
+    let mut offsets = Vec::with_capacity((max_chunks as usize).min(64));
+    while offset < bytes.len() && offsets.len() < max_chunks as usize {
+        let chunk = crate::formats::glibc_chunk(bytes, offset as i64, 32)
+            .map_err(|error| if error == "truncated glibc chunk header" {
+                "glibc chunk is truncated".to_owned()
+            } else { error })?;
+        if chunk.body_end > bytes.len() { return Err("glibc chunk is truncated".into()); }
+        offsets.push(offset);
+        offset = chunk.body_end;
+    }
+    Ok(offsets)
+}
+
 pub fn histogram(bytes: &[u8]) -> [u64; 256] {
     let mut counts = [0_u64; 256];
     for &byte in bytes {
@@ -557,6 +580,21 @@ mod tests {
         assert_eq!(glibc_chunk_offsets(&data, 0, 4097).unwrap_err(), "glibc chunk count must be between 0 and 4096");
         data[40..48].copy_from_slice(&0x29_u64.to_le_bytes());
         assert_eq!(glibc_chunk_offsets(&data, 0, 4096).unwrap_err(), "invalid glibc chunk size");
+    }
+
+    #[test]
+    fn glibc_chunk_walk_accepts_captured_32_bit_chunks() {
+        let mut data = vec![0_u8; 48];
+        data[4..8].copy_from_slice(&0x11_u32.to_le_bytes());
+        data[20..24].copy_from_slice(&0x21_u32.to_le_bytes());
+        assert_eq!(glibc_chunk_offsets_bits(&data, 0, 4096, 32).unwrap(), [0, 16]);
+        assert_eq!(glibc_chunk_offsets_bits(&data[16..], 0, 4096, 32).unwrap(), [0]);
+        assert!(glibc_chunk_offsets_bits(&data, 48, 4096, 32).unwrap().is_empty());
+        assert_eq!(glibc_chunk_offsets_bits(&data, 0, 4096, 16).unwrap_err(),
+                   "glibc chunk bitness must be 32 or 64");
+        data[20..24].copy_from_slice(&0x19_u32.to_le_bytes());
+        assert_eq!(glibc_chunk_offsets_bits(&data, 0, 4096, 32).unwrap_err(),
+                   "invalid glibc chunk size");
     }
 
     #[test]

@@ -1,18 +1,27 @@
-# Inspect complete 64-bit little-endian glibc chunks in a captured memory file.
-# Run with: galeikan run examples/glibc_chunk_inventory.gak --allow-read <directory> -- <dump-file> <first-header-offset>
+# Inspect complete 32- or 64-bit little-endian glibc chunks in a captured memory file.
+# Run with: galeikan run examples/glibc_chunk_inventory.gak --allow-read <directory> -- <dump-file> <first-header-offset> [32|64]
 # The caller must know the first chunk header; this does not discover arenas or prove allocation state.
 requires { file.read }
 
 import std.binary
 import std.cli
+import std.formats
+
+fn chunk_bitness() -> i64 {
+    if cli.count() > 2 {
+        return cli.int(2)
+    }
+    return 64
+}
 
 let source: Source = binary.analyze(cli.arg(0), 16777216)
-let offsets = binary.glibc_chunk_offsets(source, cli.int(1), 4096)
+let bitness = chunk_bitness()
+let offsets = binary.glibc_chunk_offsets(source, cli.int(1), 4096, bitness)
 print "glibc chunk header candidates"
 for offset in offsets {
-    let size: i64 = binary.glibc_chunk_size(source, offset)
+    let size: u64 = formats.glibc_chunk_size_u64(source, offset, bitness)
     print offset
     print size
-    print binary.glibc_chunk_flags(source, offset)
-    print binary.glibc_chunk_prev_size_u64(source, offset)
+    print formats.glibc_chunk_flags_u64(source, offset, bitness)
+    print formats.glibc_chunk_prev_size_u64(source, offset, bitness)
 }

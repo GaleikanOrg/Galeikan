@@ -7816,7 +7816,8 @@ impl Codegen {
         }
         match (name, args) {
             ("from_hex", _) => self.bytes_call("from_hex", args, scope),
-            ("glibc_chunk_offsets", [source, start, max_chunks]) => {
+            ("glibc_chunk_offsets", args) if args.len() == 3 || args.len() == 4 => {
+                let (source, start, max_chunks) = (&args[0], &args[1], &args[2]);
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err("binary.glibc_chunk_offsets expects Source".into());
                 }
@@ -7830,7 +7831,17 @@ impl Codegen {
                 if self.expr(max_chunks, scope)? != Scalar::Int {
                     return Err("binary.glibc_chunk_offsets count must be i64".into());
                 }
-                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_glibc_chunk_offsets", self.arg0(), source_slot * 8, self.arg1(), start_slot * 8, self.arg2()).unwrap();
+                let count_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", count_slot * 8).unwrap();
+                if args.len() == 4 {
+                    if self.expr(&args[3], scope)? != Scalar::Int {
+                        return Err("binary.glibc_chunk_offsets bitness must be i64".into());
+                    }
+                    writeln!(self.code, "    mov {}, rax", self.arg3()).unwrap();
+                } else {
+                    writeln!(self.code, "    mov {}, 64", self.arg3()).unwrap();
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_native_glibc_chunk_offsets", self.arg0(), source_slot * 8, self.arg1(), start_slot * 8, self.arg2(), count_slot * 8).unwrap();
                 self.process_checked_result();
                 self.uses_file_read = true;
                 Ok(Scalar::Offsets)

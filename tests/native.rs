@@ -15872,7 +15872,12 @@ fn native_glibc_chunk_walk_matches_ast_and_vm() {
     };
     let mut bad = data.clone();
     bad[40..48].copy_from_slice(&0x29_u64.to_le_bytes());
-    let source = format!("import std.binary\nimport std.result\nfn walk(source: Source) -> Result<Offsets> = binary.glibc_chunk_offsets(source, 0, 4096)\nlet valid = binary.snapshot(binary.from_hex(\"{}\"))\nlet invalid = binary.snapshot(binary.from_hex(\"{}\"))\nprint binary.glibc_chunk_offsets(valid, 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 32, 2)\nprint binary.glibc_chunk_offsets(binary.view(valid, 32, 80), 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 112, 4096)\nprint result.message(walk(invalid))\n", encode(&data), encode(&bad));
+    let mut data32 = vec![0_u8; 48];
+    data32[4..8].copy_from_slice(&0x11_u32.to_le_bytes());
+    data32[20..24].copy_from_slice(&0x21_u32.to_le_bytes());
+    let mut bad32 = data32.clone();
+    bad32[20..24].copy_from_slice(&0x31_u32.to_le_bytes());
+    let source = format!("import std.binary\nimport std.result\nfn walk(source: Source) -> Result<Offsets> = binary.glibc_chunk_offsets(source, 0, 4096)\nfn walk32(source: Source) -> Result<Offsets> = binary.glibc_chunk_offsets(source, 0, 4096, 32)\nfn invalid_bits(source: Source) -> Result<Offsets> = binary.glibc_chunk_offsets(source, 0, 4096, 16)\nlet valid = binary.snapshot(binary.from_hex(\"{}\"))\nlet invalid = binary.snapshot(binary.from_hex(\"{}\"))\nlet small = binary.snapshot(binary.from_hex(\"{}\"))\nlet invalid_small = binary.snapshot(binary.from_hex(\"{}\"))\nprint binary.glibc_chunk_offsets(valid, 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 32, 2)\nprint binary.glibc_chunk_offsets(binary.view(valid, 32, 80), 0, 4096)\nprint binary.glibc_chunk_offsets(valid, 112, 4096)\nprint result.message(walk(invalid))\nprint binary.glibc_chunk_offsets(small, 0, 4096, 32)\nprint binary.glibc_chunk_offsets(binary.view(small, 16, 32), 0, 4096, 32)\nprint result.message(walk32(invalid_small))\nprint result.message(invalid_bits(small))\n", encode(&data), encode(&bad), encode(&data32), encode(&bad32));
     let script = s.write("glibc-walk.gak", &source);
     let built = s.compile(&script);
     assert!(
@@ -15911,6 +15916,6 @@ fn native_glibc_chunk_walk_matches_ast_and_vm() {
     assert_eq!(ast.stdout, native.stdout);
     assert_eq!(
         ast.stdout,
-        b"[0, 32, 80]\n[32, 80]\n[0, 48]\n[]\ninvalid glibc chunk size\n"
+        b"[0, 32, 80]\n[32, 80]\n[0, 48]\n[]\ninvalid glibc chunk size\n[0, 16]\n[0]\nglibc chunk is truncated\nglibc chunk bitness must be 32 or 64\n"
     );
 }

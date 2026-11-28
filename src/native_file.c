@@ -654,22 +654,28 @@ typedef struct {
 } GakWriteSource;
 
 static int gak_glibc_chunk_next(const uint8_t *data, size_t length,
-                               size_t offset, size_t *next) {
+                               size_t offset, int64_t bitness, size_t *next) {
+    unsigned word = bitness == 32 ? 4 : 8;
     size_t remaining = length - offset;
-    if (remaining < 16) return gak_failf("glibc chunk is truncated"), 0;
+    if (remaining < 2 * word) return gak_failf("glibc chunk is truncated"), 0;
     uint64_t raw_size = 0;
-    for (unsigned index = 0; index < 8; index++)
-        raw_size |= (uint64_t)data[offset + 8 + index] << (index * 8);
+    for (unsigned index = 0; index < word; index++)
+        raw_size |= (uint64_t)data[offset + word + index] << (index * 8);
     uint64_t size = raw_size & ~UINT64_C(7);
-    if (size < 32 || (size & 15)) return gak_failf("invalid glibc chunk size"), 0;
+    if (size < 4 * word || size % (2 * word) != 0)
+        return gak_failf("invalid glibc chunk size"), 0;
     if (size > remaining) return gak_failf("glibc chunk is truncated"), 0;
     *next = offset + (size_t)size;
     return 1;
 }
 
 uint64_t *gak_native_glibc_chunk_offsets(const GakWriteSource *source,
-                                         int64_t start, int64_t max_chunks) {
+                                         int64_t start, int64_t max_chunks,
+                                         int64_t bitness) {
     gak_file_error = NULL;
+    if (bitness != 32 && bitness != 64) {
+        gak_failf("glibc chunk bitness must be 32 or 64"); return NULL;
+    }
     if (!source || !source->backing || source->end < source->start ||
         source->end > *(const uint64_t *)source->backing) {
         gak_failf("invalid Source for glibc chunk walk");
@@ -685,7 +691,7 @@ uint64_t *gak_native_glibc_chunk_offsets(const GakWriteSource *source,
     const uint8_t *data = source->backing + 8 + source->start;
     size_t offset = (size_t)start, count = 0;
     while (offset < length && count < (size_t)max_chunks) {
-        if (!gak_glibc_chunk_next(data, length, offset, &offset)) return NULL;
+        if (!gak_glibc_chunk_next(data, length, offset, bitness, &offset)) return NULL;
         count++;
     }
     size_t bytes = (count + 1) * sizeof(uint64_t);
@@ -703,7 +709,7 @@ uint64_t *gak_native_glibc_chunk_offsets(const GakWriteSource *source,
     offset = (size_t)start;
     for (size_t index = 0; index < count; index++) {
         result[index + 1] = offset;
-        if (!gak_glibc_chunk_next(data, length, offset, &offset)) {
+        if (!gak_glibc_chunk_next(data, length, offset, bitness, &offset)) {
             gak_file_metadata_bytes -= bytes;
             free(result);
             return NULL;
