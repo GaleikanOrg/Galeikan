@@ -5249,6 +5249,61 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("tls_hello_record_version_u64" | "tls_hello_legacy_version_u64" |
+             "tls_hello_cipher_count" | "tls_hello_extension_count" |
+             "tls_hello_alpn_count" | "tls_hello_server_name", [source]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                self.uses_formats = true;
+                writeln!(self.code, "    mov {}, rax\n    mov {}, 0", self.arg0(), self.arg1()).unwrap();
+                if name == "tls_hello_server_name" {
+                    writeln!(self.code, "    mov {}, 0\n    call gak_native_formats_tls_hello_text", self.arg2()).unwrap();
+                    let ready = self.label();
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                let part = match name {
+                    "tls_hello_record_version_u64" => 0,
+                    "tls_hello_legacy_version_u64" => 1,
+                    "tls_hello_cipher_count" => 2,
+                    "tls_hello_extension_count" => 3,
+                    _ => 4,
+                };
+                writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_tls_hello_number", self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if part >= 2 { Scalar::Int } else { Scalar::UInt });
+            }
+            ("tls_hello_cipher_u64" | "tls_hello_extension_type_u64" |
+             "tls_hello_extension_data" | "tls_hello_alpn", [source, index]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax",
+                    self.arg0(), source_slot * 8, self.arg1()).unwrap();
+                self.uses_formats = true;
+                if name == "tls_hello_extension_data" {
+                    self.code.push_str("    call gak_native_formats_tls_hello_data\n");
+                    return self.formats_range_result();
+                }
+                if name == "tls_hello_alpn" {
+                    writeln!(self.code, "    mov {}, 1\n    call gak_native_formats_tls_hello_text", self.arg2()).unwrap();
+                    let ready = self.label();
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                let part = if name == "tls_hello_cipher_u64" { 5 } else { 6 };
+                writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_tls_hello_number", self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::UInt);
+            }
             ("dns_id_u64" | "dns_flags_u64" | "dns_question_count" | "dns_answer_count", [source]) => {
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));

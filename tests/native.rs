@@ -445,6 +445,80 @@ fn dns_packet_views_match_across_engines() {
 }
 
 #[test]
+fn tls_client_hello_views_match_across_engines() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("tls-hello.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet hello = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet ext = formats.tls_hello_extension_data(hello, 2)\nprint formats.tls_hello_record_version_u64(hello)\nprint formats.tls_hello_legacy_version_u64(hello)\nprint formats.tls_hello_cipher_count(hello)\nprint formats.tls_hello_cipher_u64(hello, 0)\nprint formats.tls_hello_cipher_u64(hello, 1)\nprint formats.tls_hello_extension_count(hello)\nprint formats.tls_hello_extension_type_u64(hello, 0)\nprint formats.tls_hello_extension_type_u64(hello, 1)\nprint formats.tls_hello_extension_type_u64(hello, 2)\nprint formats.tls_hello_server_name(hello)\nprint formats.tls_hello_alpn_count(hello)\nprint formats.tls_hello_alpn(hello, 0)\nprint formats.tls_hello_alpn(hello, 1)\nprint bytes.to_hex(binary.extract(ext, 0, binary.size(ext)))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[0; 32]);
+    body.extend_from_slice(&[0, 0, 4, 0x13, 1, 0x13, 2, 1, 0]);
+    let mut extensions = Vec::new();
+    let host = b"example.com";
+    let mut sni = vec![0, (host.len() + 3) as u8, 0, 0, host.len() as u8];
+    sni.extend_from_slice(host);
+    extensions.extend_from_slice(&[0, 0]);
+    extensions.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+    extensions.extend_from_slice(&sni);
+    let alpn = b"\x00\x0c\x02h2\x08http/1.1";
+    extensions.extend_from_slice(&[0, 16]);
+    extensions.extend_from_slice(&(alpn.len() as u16).to_be_bytes());
+    extensions.extend_from_slice(alpn);
+    extensions.extend_from_slice(&[0, 43, 0, 3, 2, 3, 4]);
+    body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+    let extensions_start = body.len();
+    body.extend_from_slice(&extensions);
+    let handshake_size = body.len();
+    let record_size = handshake_size + 4;
+    let mut packet = vec![22, 3, 1, (record_size >> 8) as u8, record_size as u8,
+        1, (handshake_size >> 16) as u8, (handshake_size >> 8) as u8, handshake_size as u8];
+    packet.extend_from_slice(&body);
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let run = |engine: &str, bytes: &[u8]| {
+        let encoded = hex(bytes);
+        if engine == "native" {
+            Command::new(&executable).arg(&encoded).output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+        }
+    };
+    let expected = b"769\n771\n2\n4865\n4866\n3\n0\n16\n43\nexample.com\n2\nh2\nhttp/1.1\n020304\n";
+    for engine in ["ast", "vm", "native"] {
+        let output = run(engine, &packet);
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let start = 9 + extensions_start;
+    let mut opaque_alpn = packet.clone();
+    let alpn_first = start + 4 + sni.len() + 4 + 2 + 1;
+    opaque_alpn[alpn_first..alpn_first + 2].copy_from_slice(&[0xff, 0]);
+    let opaque_expected = String::from_utf8_lossy(expected).replace("h2\n", "\\xff\\x00\n");
+    for engine in ["ast", "vm", "native"] {
+        let output = run(engine, &opaque_alpn);
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, opaque_expected.as_bytes(), "{engine}");
+    }
+    for (invalid, reason) in [
+        (packet[..packet.len() - 1].to_vec(), "TLS record length outside captured Source"),
+        ({ let mut v = packet.clone(); v[3..5].copy_from_slice(&16385_u16.to_be_bytes()); v }, "TLS record length outside captured Source"),
+        ({ let mut v = packet.clone(); v[5] = 2; v }, "TLS handshake is not ClientHello"),
+        ({ let mut v = packet.clone(); v[start + 2..start + 4].copy_from_slice(&999_u16.to_be_bytes()); v }, "TLS extension data outside ClientHello"),
+        ({ let mut v = packet.clone(); v[start + 4..start + 6].copy_from_slice(&999_u16.to_be_bytes()); v }, "invalid TLS server_name list length"),
+        ({ let mut v = packet.clone(); v[start + 4 + sni.len() + 4 + 2] = 0; v }, "invalid TLS ALPN name"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let output = run(engine, &invalid);
+            assert!(!output.status.success(), "{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason),
+                "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcapng_sections_and_packet_blocks_match_across_engines() {
     if !gcc_available() { return; }
     fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {

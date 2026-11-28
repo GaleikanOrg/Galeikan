@@ -7337,6 +7337,39 @@ impl Runtime {
                     })
                 }
             }
+            ("tls_hello_record_version_u64" | "tls_hello_legacy_version_u64" |
+             "tls_hello_cipher_count" | "tls_hello_extension_count" |
+             "tls_hello_alpn_count" | "tls_hello_server_name", [source]) => {
+                let hello = formats::tls_client_hello(source.as_source()?.bytes())?;
+                Ok(match name {
+                    "tls_hello_record_version_u64" => Value::UInt(hello.record_version as u64),
+                    "tls_hello_legacy_version_u64" => Value::UInt(hello.legacy_version as u64),
+                    "tls_hello_cipher_count" => Value::Int(hello.cipher_suites.len() as i64),
+                    "tls_hello_extension_count" => Value::Int(hello.extensions.len() as i64),
+                    "tls_hello_alpn_count" => Value::Int(hello.alpn.len() as i64),
+                    _ => Value::Str(hello.server_name),
+                })
+            }
+            ("tls_hello_cipher_u64" | "tls_hello_extension_type_u64" |
+             "tls_hello_extension_data" | "tls_hello_alpn", [source, index]) => {
+                let source = source.as_source()?;
+                let index = usize::try_from(index.as_int()?).map_err(|_| "TLS ClientHello index out of range")?;
+                let hello = formats::tls_client_hello(source.bytes())?;
+                Ok(match name {
+                    "tls_hello_cipher_u64" => Value::UInt(*hello.cipher_suites.get(index)
+                        .ok_or("TLS ClientHello index out of range")? as u64),
+                    "tls_hello_extension_type_u64" => Value::UInt(hello.extensions.get(index)
+                        .ok_or("TLS ClientHello index out of range")?.kind as u64),
+                    "tls_hello_alpn" => Value::Str(hello.alpn.get(index)
+                        .ok_or("TLS ClientHello index out of range")?.clone()),
+                    _ => {
+                        let extension = hello.extensions.get(index)
+                            .ok_or("TLS ClientHello index out of range")?;
+                        Value::Source(Arc::new(Source::view(source.clone(),
+                            extension.data_start, extension.data_end)?))
+                    }
+                })
+            }
             ("ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
              "ipv4_source" | "ipv4_destination" | "ipv4_payload", [source]) => {
                 let source = source.as_source()?;
@@ -9979,6 +10012,13 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "dns_question_type_u64" | "dns_question_class_u64" |
          "dns_answer_type_u64" | "dns_answer_class_u64" | "dns_answer_ttl_u64") => (&[Source, Int], UInt),
         ("formats", "dns_answer_data") => (&[Source, Int], Source),
+        ("formats", "tls_hello_record_version_u64" | "tls_hello_legacy_version_u64") => (&[Source], UInt),
+        ("formats", "tls_hello_cipher_count" | "tls_hello_extension_count" |
+         "tls_hello_alpn_count") => (&[Source], Int),
+        ("formats", "tls_hello_server_name") => (&[Source], Str),
+        ("formats", "tls_hello_cipher_u64" | "tls_hello_extension_type_u64") => (&[Source, Int], UInt),
+        ("formats", "tls_hello_extension_data") => (&[Source, Int], Source),
+        ("formats", "tls_hello_alpn") => (&[Source, Int], Str),
         ("formats", "ipv4_protocol" | "ipv4_fragment_offset") => (&[Source], Int),
         ("formats", "ipv4_more_fragments") => (&[Source], Type::Bool),
         ("formats", "ipv4_source" | "ipv4_destination") => (&[Source], Str),

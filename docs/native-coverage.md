@@ -6,16 +6,17 @@ This is a development snapshot, not a release compatibility promise. Run from th
 galeikan check path/to/example.gak --native
 ```
 
-On the current tree, 110 of 111 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
+On the current tree, 111 of 112 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
 
 | Gap | Examples | Work needed |
 | --- | --- | --- |
 | Package dependency cannot resolve when checked as a standalone file | `package_demo/vendor/signatures/main.gak` | Check this module in its package/project context; it is not evidence of a code-generation failure. |
 
-For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 111-file scan should be repeated before claiming complete native example coverage.
+For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 112-file scan should be repeated before claiming complete native example coverage.
 
 The PCAP and PCAPNG inventory examples pass native preflight. PCAP packet accessors have matching AST, VM, and native behavior on Windows and Linux for both byte orders and timestamp resolutions. PCAPNG section and packet accessors have the same cross-engine behavior for both byte orders, Enhanced and Simple Packet Blocks, multiple sections, and interface-defined timestamp resolution and offset.
 The DNS inventory passes native preflight. Indexed questions, compressed answer names, raw RDATA views, and malformed-message rejection have matching AST, VM, and native behavior on Windows and Linux.
+The TLS ClientHello example passes native preflight. Record and handshake versions, cipher suites, extensions, SNI, ALPN, and malformed-message rejection have matching AST, VM, and native behavior on Windows and Linux for complete single-record ClientHello messages.
 
 The Ethernet/IPv4/TCP/UDP packet walkthrough passes native preflight. Its header and payload accessors have matching AST, VM, and native behavior on Windows and Linux for checked VLAN, IPv4 total-length, TCP header-length, and UDP declared-length paths.
 IPv6 address, next-header, hop-limit, fragmentation metadata, and bounded extension-header payload views also compile natively. The IPv6 packet test checks AST, VM, and native parity, including malformed declared lengths.

@@ -1,0 +1,23 @@
+# Inspect a complete TLS ClientHello record supplied as hexadecimal bytes.
+# Run with: galeikan run examples/tls_client_hello.gak -- <record-hex>
+import std.binary
+import std.bytes
+import std.cli
+import std.formats
+import std.iter
+
+let record = binary.snapshot(binary.from_hex(cli.arg(0)))
+print formats.tls_hello_record_version_u64(record)
+print formats.tls_hello_legacy_version_u64(record)
+print formats.tls_hello_server_name(record)
+for index in iter.range(formats.tls_hello_cipher_count(record)) {
+    print formats.tls_hello_cipher_u64(record, index)
+}
+for index in iter.range(formats.tls_hello_extension_count(record)) {
+    let data = formats.tls_hello_extension_data(record, index)
+    print formats.tls_hello_extension_type_u64(record, index)
+    print bytes.to_hex(binary.extract(data, 0, binary.size(data)))
+}
+for index in iter.range(formats.tls_hello_alpn_count(record)) {
+    print formats.tls_hello_alpn(record, index)
+}

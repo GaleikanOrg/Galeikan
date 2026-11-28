@@ -4350,6 +4350,141 @@ pub fn dns_message(bytes: &[u8]) -> Result<DnsMessage, String> {
     Ok(DnsMessage { id: read16(0), flags: read16(2), questions, answers })
 }
 
+pub struct TlsHelloExtension {
+    pub kind: u16,
+    pub data_start: usize,
+    pub data_end: usize,
+}
+
+pub struct TlsClientHello {
+    pub record_version: u16,
+    pub legacy_version: u16,
+    pub cipher_suites: Vec<u16>,
+    pub extensions: Vec<TlsHelloExtension>,
+    pub server_name: String,
+    pub alpn: Vec<String>,
+}
+
+fn tls_server_name(data: &[u8]) -> Result<String, String> {
+    if data.len() < 2 { return Err("truncated TLS server_name list".into()); }
+    let length = u16::from_be_bytes([data[0], data[1]]) as usize;
+    if length == 0 || length != data.len() - 2 { return Err("invalid TLS server_name list length".into()); }
+    let mut offset = 2;
+    let mut host = String::new();
+    while offset < data.len() {
+        if data.len() - offset < 3 { return Err("truncated TLS server_name".into()); }
+        let kind = data[offset];
+        let size = u16::from_be_bytes([data[offset + 1], data[offset + 2]]) as usize;
+        offset += 3;
+        let name = data.get(offset..offset + size).ok_or("truncated TLS server_name")?;
+        if kind == 0 {
+            if !host.is_empty() || size == 0 || size > 255 ||
+                !name.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.')) {
+                return Err("invalid TLS host_name".into());
+            }
+            host = String::from_utf8(name.to_vec()).map_err(|_| "invalid TLS host_name")?;
+        }
+        offset += size;
+    }
+    Ok(host)
+}
+
+fn tls_alpn(data: &[u8]) -> Result<Vec<String>, String> {
+    if data.len() < 2 { return Err("truncated TLS ALPN list".into()); }
+    let length = u16::from_be_bytes([data[0], data[1]]) as usize;
+    if length == 0 || length != data.len() - 2 { return Err("invalid TLS ALPN list length".into()); }
+    let mut offset = 2;
+    let mut names = Vec::new();
+    while offset < data.len() {
+        let size = data[offset] as usize;
+        offset += 1;
+        let value = data.get(offset..offset + size).ok_or("truncated TLS ALPN name")?;
+        if size == 0 {
+            return Err("invalid TLS ALPN name".into());
+        }
+        let mut rendered = String::new();
+        for byte in value {
+            if byte.is_ascii_graphic() && *byte != b'\\' {
+                rendered.push(*byte as char);
+            } else {
+                rendered.push_str(&format!("\\x{byte:02x}"));
+            }
+        }
+        names.push(rendered);
+        offset += size;
+    }
+    Ok(names)
+}
+
+pub fn tls_client_hello(bytes: &[u8]) -> Result<TlsClientHello, String> {
+    if bytes.len() < 9 { return Err("truncated TLS record or handshake".into()); }
+    if bytes[0] != 22 { return Err("TLS record is not a handshake".into()); }
+    let read16 = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let record_version = read16(1);
+    let record_size = read16(3) as usize;
+    if record_size > 16384 || bytes.len() < 5 + record_size {
+        return Err("TLS record length outside captured Source".into());
+    }
+    if bytes[5] != 1 { return Err("TLS handshake is not ClientHello".into()); }
+    let hello_size = ((bytes[6] as usize) << 16) | ((bytes[7] as usize) << 8) | bytes[8] as usize;
+    let end = 9 + hello_size;
+    if end > 5 + record_size { return Err("TLS ClientHello spans records or is truncated".into()); }
+    let mut offset = 9;
+    if end - offset < 35 { return Err("truncated TLS ClientHello".into()); }
+    let legacy_version = read16(offset);
+    offset += 34; // legacy_version and random
+    let session_size = bytes[offset] as usize;
+    offset += 1;
+    if session_size > 32 || end - offset < session_size + 2 {
+        return Err("invalid TLS session ID length".into());
+    }
+    offset += session_size;
+    let cipher_bytes = read16(offset) as usize;
+    offset += 2;
+    if cipher_bytes == 0 || cipher_bytes % 2 != 0 || end - offset < cipher_bytes + 1 {
+        return Err("invalid TLS cipher suite length".into());
+    }
+    let cipher_suites = (offset..offset + cipher_bytes).step_by(2).map(read16).collect();
+    offset += cipher_bytes;
+    let compression_size = bytes[offset] as usize;
+    offset += 1;
+    if compression_size == 0 || end - offset < compression_size {
+        return Err("invalid TLS compression methods length".into());
+    }
+    offset += compression_size;
+    let mut extensions = Vec::new();
+    let mut server_name = String::new();
+    let mut alpn = Vec::new();
+    if offset < end {
+        if end - offset < 2 { return Err("truncated TLS extension list".into()); }
+        let extension_bytes = read16(offset) as usize;
+        offset += 2;
+        if extension_bytes != end - offset { return Err("invalid TLS extension list length".into()); }
+        while offset < end {
+            if end - offset < 4 { return Err("truncated TLS extension".into()); }
+            let kind = read16(offset);
+            let size = read16(offset + 2) as usize;
+            offset += 4;
+            if size > end - offset { return Err("TLS extension data outside ClientHello".into()); }
+            if extensions.len() == 512 { return Err("TLS ClientHello exceeds 512 extensions".into()); }
+            if kind == 0 {
+                if extensions.iter().any(|extension: &TlsHelloExtension| extension.kind == 0) {
+                    return Err("duplicate TLS server_name extension".into());
+                }
+                server_name = tls_server_name(&bytes[offset..offset + size])?;
+            } else if kind == 16 {
+                if extensions.iter().any(|extension: &TlsHelloExtension| extension.kind == 16) {
+                    return Err("duplicate TLS ALPN extension".into());
+                }
+                alpn = tls_alpn(&bytes[offset..offset + size])?;
+            }
+            extensions.push(TlsHelloExtension { kind, data_start: offset, data_end: offset + size });
+            offset += size;
+        }
+    }
+    Ok(TlsClientHello { record_version, legacy_version, cipher_suites, extensions, server_name, alpn })
+}
+
 pub struct PcapPacket {
     pub start: usize,
     pub end: usize,

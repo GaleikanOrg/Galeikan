@@ -6427,7 +6427,7 @@ typedef struct {
     char name[1024];
 } GakDnsInfo;
 
-static uint16_t gak_dns_u16(const uint8_t *bytes, uint64_t at) {
+static uint16_t gak_wire_u16(const uint8_t *bytes, uint64_t at) {
     return ((uint16_t)bytes[at] << 8) | bytes[at + 1];
 }
 
@@ -6499,14 +6499,14 @@ static int gak_dns_parse(const void *source_pointer, uint64_t selected,
     if (length < 12) { gak_format_fail("truncated DNS header"); return 0; }
     if (length > 65535) { gak_format_fail("DNS message exceeds 65535 bytes"); return 0; }
     const uint8_t *bytes = source->backing + 8 + source->start;
-    uint64_t counts[4] = {gak_dns_u16(bytes, 4), gak_dns_u16(bytes, 6),
-                          gak_dns_u16(bytes, 8), gak_dns_u16(bytes, 10)};
+    uint64_t counts[4] = {gak_wire_u16(bytes, 4), gak_wire_u16(bytes, 6),
+                          gak_wire_u16(bytes, 8), gak_wire_u16(bytes, 10)};
     if (counts[0] + counts[1] + counts[2] + counts[3] > 4096) {
         gak_format_fail("DNS exceeds 4096 records"); return 0;
     }
     memset(info, 0, sizeof(*info));
-    info->id = gak_dns_u16(bytes, 0);
-    info->flags = gak_dns_u16(bytes, 2);
+    info->id = gak_wire_u16(bytes, 0);
+    info->flags = gak_wire_u16(bytes, 2);
     info->questions = counts[0];
     info->answers = counts[1];
     uint64_t offset = 12;
@@ -6517,8 +6517,8 @@ static int gak_dns_parse(const void *source_pointer, uint64_t selected,
         if (length - offset < 4) { gak_format_fail("truncated DNS question"); return 0; }
         if (selected == 1 && index >= 0 && item == (uint64_t)index) {
             memcpy(info->name, name, strlen(name) + 1);
-            info->kind = gak_dns_u16(bytes, offset);
-            info->class = gak_dns_u16(bytes, offset + 2);
+            info->kind = gak_wire_u16(bytes, offset);
+            info->class = gak_wire_u16(bytes, offset + 2);
             found = 1;
         }
         offset += 4;
@@ -6530,12 +6530,12 @@ static int gak_dns_parse(const void *source_pointer, uint64_t selected,
         if (length - offset < 10) {
             gak_format_fail("truncated DNS resource record"); return 0;
         }
-        uint64_t kind = gak_dns_u16(bytes, offset);
-        uint64_t class = gak_dns_u16(bytes, offset + 2);
+        uint64_t kind = gak_wire_u16(bytes, offset);
+        uint64_t class = gak_wire_u16(bytes, offset + 2);
         uint64_t ttl = ((uint32_t)bytes[offset + 4] << 24) |
                        ((uint32_t)bytes[offset + 5] << 16) |
                        ((uint32_t)bytes[offset + 6] << 8) | bytes[offset + 7];
-        uint64_t size = gak_dns_u16(bytes, offset + 8);
+        uint64_t size = gak_wire_u16(bytes, offset + 8);
         offset += 10;
         if (size > length - offset) {
             gak_format_fail("DNS resource data outside captured Source"); return 0;
@@ -6582,6 +6582,198 @@ void *gak_native_formats_dns_data(const void *source, int64_t index) {
     GakFormat format = {0};
     format.source = source;
     return gak_format_range(&format, info.data_start, info.data_end, 0, 0);
+}
+
+typedef struct {
+    uint64_t record_version, legacy_version, cipher_count, extension_count, alpn_count;
+    uint64_t cipher, extension_type, extension_start, extension_end;
+    char server_name[256], alpn_name[1024];
+} GakTlsHello;
+
+static int gak_tls_hello_parse(const void *source_pointer, uint64_t selected,
+                               int64_t index, GakTlsHello *info) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    uint64_t length = source->end - source->start;
+    if (length < 9) { gak_format_fail("truncated TLS record or handshake"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    if (bytes[0] != 22) { gak_format_fail("TLS record is not a handshake"); return 0; }
+    uint64_t record_size = gak_wire_u16(bytes, 3);
+    if (record_size > 16384 || record_size > length - 5) {
+        gak_format_fail("TLS record length outside captured Source"); return 0;
+    }
+    if (bytes[5] != 1) { gak_format_fail("TLS handshake is not ClientHello"); return 0; }
+    uint64_t hello_size = ((uint64_t)bytes[6] << 16) |
+                          ((uint64_t)bytes[7] << 8) | bytes[8];
+    if (record_size < 4 || hello_size > record_size - 4) {
+        gak_format_fail("TLS ClientHello spans records or is truncated"); return 0;
+    }
+    uint64_t end = 9 + hello_size, offset = 9;
+    if (end - offset < 35) { gak_format_fail("truncated TLS ClientHello"); return 0; }
+    memset(info, 0, sizeof(*info));
+    info->record_version = gak_wire_u16(bytes, 1);
+    info->legacy_version = gak_wire_u16(bytes, offset);
+    offset += 34;
+    uint64_t session_size = bytes[offset++];
+    if (session_size > 32 || end - offset < session_size + 2) {
+        gak_format_fail("invalid TLS session ID length"); return 0;
+    }
+    offset += session_size;
+    uint64_t cipher_bytes = gak_wire_u16(bytes, offset);
+    offset += 2;
+    if (cipher_bytes == 0 || (cipher_bytes & 1) || end - offset < cipher_bytes + 1) {
+        gak_format_fail("invalid TLS cipher suite length"); return 0;
+    }
+    info->cipher_count = cipher_bytes / 2;
+    if (selected == 1 && index >= 0 && (uint64_t)index < info->cipher_count)
+        info->cipher = gak_wire_u16(bytes, offset + (uint64_t)index * 2);
+    offset += cipher_bytes;
+    uint64_t compression_size = bytes[offset++];
+    if (compression_size == 0 || end - offset < compression_size) {
+        gak_format_fail("invalid TLS compression methods length"); return 0;
+    }
+    offset += compression_size;
+    int seen_sni = 0, seen_alpn = 0;
+    if (offset < end) {
+        if (end - offset < 2) { gak_format_fail("truncated TLS extension list"); return 0; }
+        uint64_t extension_bytes = gak_wire_u16(bytes, offset);
+        offset += 2;
+        if (extension_bytes != end - offset) {
+            gak_format_fail("invalid TLS extension list length"); return 0;
+        }
+        while (offset < end) {
+            if (end - offset < 4) { gak_format_fail("truncated TLS extension"); return 0; }
+            uint64_t kind = gak_wire_u16(bytes, offset);
+            uint64_t size = gak_wire_u16(bytes, offset + 2);
+            offset += 4;
+            if (size > end - offset) {
+                gak_format_fail("TLS extension data outside ClientHello"); return 0;
+            }
+            if (info->extension_count == 512) {
+                gak_format_fail("TLS ClientHello exceeds 512 extensions"); return 0;
+            }
+            if (selected == 2 && index >= 0 && (uint64_t)index == info->extension_count) {
+                info->extension_type = kind;
+                info->extension_start = offset;
+                info->extension_end = offset + size;
+            }
+            info->extension_count++;
+            if (kind == 0) {
+                if (seen_sni++) { gak_format_fail("duplicate TLS server_name extension"); return 0; }
+                if (size < 2) { gak_format_fail("truncated TLS server_name list"); return 0; }
+                uint64_t list_size = gak_wire_u16(bytes, offset);
+                if (list_size == 0 || list_size != size - 2) {
+                    gak_format_fail("invalid TLS server_name list length"); return 0;
+                }
+                uint64_t position = offset + 2, list_end = offset + size;
+                while (position < list_end) {
+                    if (list_end - position < 3) {
+                        gak_format_fail("truncated TLS server_name"); return 0;
+                    }
+                    uint64_t name_type = bytes[position];
+                    uint64_t name_size = gak_wire_u16(bytes, position + 1);
+                    position += 3;
+                    if (name_size > list_end - position) {
+                        gak_format_fail("truncated TLS server_name"); return 0;
+                    }
+                    if (name_type == 0) {
+                        if (info->server_name[0] || name_size == 0 || name_size > 255) {
+                            gak_format_fail("invalid TLS host_name"); return 0;
+                        }
+                        for (uint64_t i = 0; i < name_size; i++) {
+                            uint8_t byte = bytes[position + i];
+                            if (!((byte >= 'a' && byte <= 'z') ||
+                                  (byte >= 'A' && byte <= 'Z') ||
+                                  (byte >= '0' && byte <= '9') ||
+                                  byte == '-' || byte == '.')) {
+                                gak_format_fail("invalid TLS host_name"); return 0;
+                            }
+                        }
+                        memcpy(info->server_name, bytes + position, name_size);
+                        info->server_name[name_size] = 0;
+                    }
+                    position += name_size;
+                }
+            } else if (kind == 16) {
+                if (seen_alpn++) { gak_format_fail("duplicate TLS ALPN extension"); return 0; }
+                if (size < 2) { gak_format_fail("truncated TLS ALPN list"); return 0; }
+                uint64_t list_size = gak_wire_u16(bytes, offset);
+                if (list_size == 0 || list_size != size - 2) {
+                    gak_format_fail("invalid TLS ALPN list length"); return 0;
+                }
+                uint64_t position = offset + 2, list_end = offset + size;
+                while (position < list_end) {
+                    uint64_t name_size = bytes[position++];
+                    if (name_size > list_end - position) {
+                        gak_format_fail("truncated TLS ALPN name"); return 0;
+                    }
+                    if (name_size == 0) { gak_format_fail("invalid TLS ALPN name"); return 0; }
+                    if (selected == 3 && index >= 0 && (uint64_t)index == info->alpn_count) {
+                        static const char hex[] = "0123456789abcdef";
+                        uint64_t used = 0;
+                        for (uint64_t i = 0; i < name_size; i++) {
+                            uint8_t byte = bytes[position + i];
+                            if (byte >= 33 && byte <= 126 && byte != '\\') {
+                                info->alpn_name[used++] = (char)byte;
+                            } else {
+                                info->alpn_name[used++] = '\\';
+                                info->alpn_name[used++] = 'x';
+                                info->alpn_name[used++] = hex[byte >> 4];
+                                info->alpn_name[used++] = hex[byte & 15];
+                            }
+                        }
+                        info->alpn_name[used] = 0;
+                    }
+                    info->alpn_count++;
+                    position += name_size;
+                }
+            }
+            offset += size;
+        }
+    }
+    if ((selected == 1 && (index < 0 || (uint64_t)index >= info->cipher_count)) ||
+        (selected == 2 && (index < 0 || (uint64_t)index >= info->extension_count)) ||
+        (selected == 3 && (index < 0 || (uint64_t)index >= info->alpn_count))) {
+        gak_format_fail("TLS ClientHello index out of range"); return 0;
+    }
+    return 1;
+}
+
+uint64_t gak_native_formats_tls_hello_number(const void *source, int64_t index, uint64_t part) {
+    GakTlsHello info;
+    uint64_t selected = part == 5 ? 1 : part == 6 ? 2 : 0;
+    if (!gak_tls_hello_parse(source, selected, index, &info)) return 0;
+    switch (part) {
+        case 0: return info.record_version;
+        case 1: return info.legacy_version;
+        case 2: return info.cipher_count;
+        case 3: return info.extension_count;
+        case 4: return info.alpn_count;
+        case 5: return info.cipher;
+        default: return info.extension_type;
+    }
+}
+
+void *gak_native_formats_tls_hello_text(const void *source, int64_t index, uint64_t part) {
+    GakTlsHello info;
+    if (!gak_tls_hello_parse(source, part == 1 ? 3 : 0, index, &info)) return NULL;
+    const char *value = part == 1 ? info.alpn_name : info.server_name;
+    return gak_format_box(value, strlen(value));
+}
+
+void *gak_native_formats_tls_hello_data(const void *source, int64_t index) {
+    GakTlsHello info;
+    if (!gak_tls_hello_parse(source, 2, index, &info)) return NULL;
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, info.extension_start, info.extension_end, 0, 0);
 }
 
 typedef struct {
