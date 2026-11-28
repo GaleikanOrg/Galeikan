@@ -4085,6 +4085,84 @@ fn native_python_homogeneous_lists_roundtrip_like_vm() {
 }
 
 #[test]
+fn python_bytes_like_results_match_ast_vm_and_native() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def mutable():\n    return bytearray(b'GAK')\ndef view():\n    return memoryview(b'\\x00\\xff')\ndef mixed():\n    return [b'A', bytearray(b'B'), memoryview(b'C')]\n",
+    );
+    let script = s.write(
+        "main.gak",
+        "requires { python.exec }\nimport py.helper\nfrom std.bytes import to_hex\nlet first: bytes = helper.mutable()\nlet second: bytes = helper.view()\nlet chunks: List<bytes> = helper.mixed()\nprint to_hex(first)\nprint to_hex(second)\nprint to_hex(chunks[0])\nprint to_hex(chunks[1])\nprint to_hex(chunks[2])\n",
+    );
+    let expected = b"47414b\n00ff\n41\n42\n43\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .args([
+                "run",
+                script.to_str().unwrap(),
+                "--engine",
+                engine,
+                "--allow-python",
+                python_command(),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}: {}", engine, String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn python_bytes_like_results_enforce_worker_limit() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def large():\n    return memoryview(b'X' * 500001)\n");
+    let script = s.write(
+        "main.gak",
+        "requires { python.exec }\nimport py.helper\nlet payload: bytes = helper.large()\nprint payload\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .args([
+                "run",
+                script.to_str().unwrap(),
+                "--engine",
+                engine,
+                "--allow-python",
+                python_command(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Python bytes result exceeds 500000 bytes"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("Python bytes result exceeds 500000 bytes"), "{}", String::from_utf8_lossy(&native.stderr));
+}
+
+#[test]
 fn native_python_list_result_rejects_mixed_types() {
     if !gcc_available() || !python_available() {
         return;

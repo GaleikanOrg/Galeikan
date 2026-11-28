@@ -102,6 +102,13 @@ def decode_argument(field):
     return decode_scalar(kind, raw)
 
 
+def result_bytes(value):
+    size = value.nbytes if type(value) is memoryview else len(value)
+    if size > 500_000:
+        raise ValueError("Python bytes result exceeds 500000 bytes")
+    return value.tobytes() if type(value) is memoryview else bytes(value)
+
+
 def encode_scalar(value, expected):
     if expected == b"b" and type(value) is bool:
         return bytes([value])
@@ -111,8 +118,8 @@ def encode_scalar(value, expected):
         return value.to_bytes(8, "little")
     if expected == b"s" and type(value) is str:
         return value.encode("utf-8")
-    if expected == b"x" and type(value) is bytes:
-        return value
+    if expected == b"x" and type(value) in (bytes, bytearray, memoryview):
+        return result_bytes(value)
     raise TypeError("Python result does not match the declared Galeikan type")
 
 
@@ -128,7 +135,7 @@ def infer_result_type(value):
             return b"u"
     if type(value) is str:
         return b"s"
-    if type(value) is bytes:
+    if type(value) in (bytes, bytearray, memoryview):
         return b"x"
     if type(value) is list:
         if len(value) > 100_000:

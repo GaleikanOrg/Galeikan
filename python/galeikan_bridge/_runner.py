@@ -43,6 +43,17 @@ class U64(int):
     pass
 
 
+def result_kind(value):
+    return bytes if type(value) in (bytes, bytearray, memoryview) else type(value)
+
+
+def result_bytes(value):
+    size = value.nbytes if type(value) is memoryview else len(value)
+    if size > 500_000:
+        raise ValueError("Python bytes result exceeds 500000 bytes")
+    return value.tobytes() if type(value) is memoryview else bytes(value)
+
+
 def decode_scalar(value):
     if isinstance(value, dict):
         if set(value) == {"$galeikan", "value"} and value["$galeikan"] == "u64":
@@ -84,17 +95,15 @@ def encode_scalar(value):
         if set(value) == {"$galeikan", "value"} and value["$galeikan"] == "u64":
             return {"$galeikan": "u64", "value": str(decode_scalar(value))}
         raise TypeError("invalid tagged Python result")
-    if type(value) not in (int, bool, str, bytes):
+    if result_kind(value) is bytes:
+        return {"$galeikan": "bytes", "hex": result_bytes(value).hex()}
+    if type(value) not in (int, bool, str):
         raise TypeError("Python function must return i64, u64, bool, str, bytes, or a homogeneous list")
     if type(value) is int:
         if value < -(2**63) or value >= 2**64:
             raise OverflowError("Python integer is outside i64/u64 range")
         if value >= 2**63:
             return {"$galeikan": "u64", "value": str(value)}
-    if type(value) is bytes:
-        if len(value) > 500_000:
-            raise ValueError("Python bytes result exceeds 500000 bytes")
-        return {"$galeikan": "bytes", "hex": value.hex()}
     return value
 
 
@@ -102,7 +111,7 @@ def encode_result(value):
     if type(value) is list:
         if len(value) > 100_000:
             raise ValueError("Python list exceeds 100000 items")
-        if value and any(type(item) is not type(value[0]) for item in value):
+        if value and any(result_kind(item) is not result_kind(value[0]) for item in value):
             raise TypeError("Python list must be homogeneous")
         return [encode_scalar(item) for item in value]
     return encode_scalar(value)
