@@ -71,9 +71,10 @@ if command -v xdg-mime >/dev/null 2>&1; then
   [[ "$(mime_type "$example")" == text/x-galeikan ]]
 fi
 cmp "$project_root/packaging/README.md" "$staging/usr/share/doc/galeikan/README.md"
-for document in quickstart.md technical.md native-coverage.md technical-preview4.md technical-review-preview3.md faq.md release-notes-preview4.md; do
-  cmp "$project_root/packaging/docs/$document" "$staging/usr/share/doc/galeikan/docs/$document"
+for document in quickstart.md technical.md native-coverage.md technical-review-preview3.md faq.md release-notes-preview4.md; do
+  cmp "$project_root/docs/$document" "$staging/usr/share/doc/galeikan/docs/$document"
 done
+cmp "$project_root/packaging/docs/technical-preview4.md" "$staging/usr/share/doc/galeikan/docs/technical-preview4.md"
 [[ "$(find "$staging/usr/share/doc/galeikan/docs" -type f | wc -l)" -eq 7 ]]
 "$binary" check "$example"
 printf 'print 42\n' > "$staging/syntax-smoke.gaks"

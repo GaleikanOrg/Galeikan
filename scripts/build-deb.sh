@@ -50,7 +50,12 @@ install -Dm644 python/pyproject.toml "$staging/usr/share/galeikan/python/pyproje
 install -Dm644 python/galeikan_bridge/__init__.py "$staging/usr/share/galeikan/python/galeikan_bridge/__init__.py"
 install -Dm644 python/galeikan_bridge/_runner.py "$staging/usr/share/galeikan/python/galeikan_bridge/_runner.py"
 mkdir -p "$staging/usr/share/doc/galeikan/docs" "$staging/usr/share/doc/galeikan/examples"
-cp packaging/docs/*.md "$staging/usr/share/doc/galeikan/docs/"
+for document in quickstart.md technical.md native-coverage.md faq.md \
+                release-notes-preview4.md technical-review-preview3.md; do
+  install -Dm644 "docs/$document" "$staging/usr/share/doc/galeikan/docs/$document"
+done
+install -Dm644 packaging/docs/technical-preview4.md \
+  "$staging/usr/share/doc/galeikan/docs/technical-preview4.md"
 while IFS= read -r -d '' example; do
   target="$staging/usr/share/doc/galeikan/examples/${example#examples/}"
   install -Dm644 "$example" "$target"

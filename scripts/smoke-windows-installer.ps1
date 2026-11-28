@@ -198,7 +198,11 @@ if ($productName -ne $expectedProductName) { throw 'Installed product name is no
 $docNames = @('quickstart.md', 'technical.md', 'native-coverage.md', 'technical-preview4.md', 'technical-review-preview3.md', 'faq.md', 'release-notes-preview4.md')
 foreach ($name in $docNames) {
     $installedDoc = Join-Path $smokeRoot "docs\$name"
-    $sourceDoc = Join-Path $projectRoot "packaging\docs\$name"
+    $sourceDoc = if ($name -eq 'technical-preview4.md') {
+        Join-Path $projectRoot "packaging\docs\$name"
+    } else {
+        Join-Path $projectRoot "docs\$name"
+    }
     if (-not (Test-Path -LiteralPath $installedDoc) -or
         (Get-FileHash -LiteralPath $installedDoc -Algorithm SHA256).Hash -ne
         (Get-FileHash -LiteralPath $sourceDoc -Algorithm SHA256).Hash) {
