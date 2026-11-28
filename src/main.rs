@@ -3,6 +3,7 @@ mod bytecode;
 mod bytes;
 mod clr_signature;
 mod case;
+mod debugger;
 mod file_access;
 mod formats;
 mod native;
@@ -38,6 +39,7 @@ fn usage() -> &'static str {
         "  call <file> <name>    Call a function with one JSON request on stdin\n",
         "  serve <file>          Exchange JSON-line function calls on stdin/stdout\n",
         "  verify-case <file>   Verify a saved research case\n",
+        "  debug <executable>    Single-step a Linux x86-64 target (bounded preview)\n",
         "\n",
         "Run options\n",
         "  --engine ast|vm               Select interpreter (default: ast for source)\n",
@@ -53,6 +55,7 @@ fn usage() -> &'static str {
         "Examples\n",
         "  galeikan run examples/inspect_script.gaks --allow-read ./samples -- sample.bin\n",
         "  galeikan check examples/inspect_script.gaks --native\n",
+        "  galeikan debug ./sample --max-steps 64 -- arg1\n",
         "\n",
         "Use galeikan --version for the installed version."
     )
@@ -111,6 +114,50 @@ fn main() {
     }
     if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
         print_cli_info(concat!("Galeikan ", env!("CARGO_PKG_VERSION")));
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "debug") {
+        if args.len() < 2 {
+            eprintln!("debug needs an executable path");
+            std::process::exit(2);
+        }
+        let mut max_steps = 256;
+        let mut target_args = Vec::new();
+        let mut index = 2;
+        while index < args.len() {
+            if args[index] == "--" {
+                target_args.extend_from_slice(&args[index + 1..]);
+                break;
+            }
+            if args[index] == "--max-steps" && index + 1 < args.len() {
+                max_steps = match args[index + 1].parse::<usize>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        eprintln!("debug step limit must be between 1 and 10000");
+                        std::process::exit(2);
+                    }
+                };
+                index += 2;
+                continue;
+            }
+            eprintln!("unknown debug option: {}", args[index]);
+            std::process::exit(2);
+        }
+        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps) {
+            Ok(report) => {
+                println!("Target PID: {}", report.target_pid);
+                println!("STEP  RIP                RSP                BYTES                            INSTRUCTION");
+                for step in report.steps {
+                    println!("{:>4}  {:016x}  {:016x}  {:<32} {}", step.index, step.ip,
+                        step.sp, bytes::hex_bytes(&step.bytes), step.instruction);
+                }
+                println!("{}", report.stop_reason);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if args.len() == 2 && args[0] == "lock" {

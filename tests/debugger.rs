@@ -1,0 +1,112 @@
+use std::process::Command;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn debug_cli_single_steps_a_child_and_enforces_limit() {
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let traced = Command::new(galeikan)
+        .args(["debug", "/bin/true", "--max-steps", "4"])
+        .output()
+        .unwrap();
+    assert!(
+        traced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&traced.stderr)
+    );
+    let output = String::from_utf8(traced.stdout).unwrap();
+    let pid: i32 = output
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Target PID: ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(output.contains("STEP  RIP"), "{output}");
+    assert_eq!(output.lines().count(), 7, "{output}");
+    assert!(
+        output.ends_with("step limit reached; target terminated\n"),
+        "{output}"
+    );
+    // The bounded trace must reap its child before returning to the caller.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+
+    let invalid = Command::new(galeikan)
+        .args(["debug", "/bin/true", "--max-steps", "0"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("debug step limit must be between 1 and 10000"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn debug_cli_reports_natural_target_exit() {
+    if Command::new("cc").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "galeikan-debug-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("exit.s");
+    let executable = dir.join("exit");
+    std::fs::write(
+        &source,
+        ".global _start\n_start:\n    mov $60, %rax\n    xor %rdi, %rdi\n    syscall\n",
+    )
+    .unwrap();
+    let built = Command::new("cc")
+        .args(["-nostdlib", "-static", "-no-pie", "-o"])
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let traced = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("debug")
+        .arg(&executable)
+        .args(["--max-steps", "16"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&executable);
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_dir(&dir);
+    assert!(
+        traced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&traced.stderr)
+    );
+    let output = String::from_utf8(traced.stdout).unwrap();
+    assert!(
+        output.ends_with("target exited with status 0\n"),
+        "{output}"
+    );
+    assert!(output.contains("syscall"), "{output}");
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn debug_cli_reports_unsupported_platform() {
+    let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .args(["debug", "sample", "--max-steps", "4"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("live single-step debugging is available only on Linux x86-64"));
+}
