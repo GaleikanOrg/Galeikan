@@ -6422,6 +6422,169 @@ void *gak_native_formats_packet_payload(const void *source, uint64_t kind) {
 }
 
 typedef struct {
+    uint64_t id, flags, questions, answers;
+    uint64_t kind, class, ttl, data_start, data_end;
+    char name[1024];
+} GakDnsInfo;
+
+static uint16_t gak_dns_u16(const uint8_t *bytes, uint64_t at) {
+    return ((uint16_t)bytes[at] << 8) | bytes[at + 1];
+}
+
+static int gak_dns_name(const uint8_t *bytes, uint64_t length,
+                        uint64_t *offset, char output[1024]) {
+    uint64_t cursor = *offset, expanded = 1, used = 0;
+    unsigned jumps = 0;
+    int jumped = 0;
+    for (;;) {
+        if (cursor >= length) { gak_format_fail("truncated DNS name"); return 0; }
+        uint8_t size = bytes[cursor];
+        if ((size & 0xc0u) == 0xc0u) {
+            if (length - cursor < 2) {
+                gak_format_fail("truncated DNS compression pointer"); return 0;
+            }
+            uint64_t target = ((uint64_t)(size & 0x3fu) << 8) | bytes[cursor + 1];
+            if (target >= cursor || jumps == 32) {
+                gak_format_fail("invalid DNS compression pointer"); return 0;
+            }
+            if (!jumped) { *offset = cursor + 2; jumped = 1; }
+            cursor = target;
+            jumps++;
+            continue;
+        }
+        if (size & 0xc0u) { gak_format_fail("invalid DNS label length"); return 0; }
+        if (size == 0) {
+            if (!jumped) *offset = cursor + 1;
+            if (used == 0) output[used++] = '.';
+            output[used] = 0;
+            return 1;
+        }
+        if ((uint64_t)size > length - cursor - 1) {
+            gak_format_fail("truncated DNS name"); return 0;
+        }
+        expanded += size + 1;
+        if (expanded > 255) { gak_format_fail("DNS name exceeds 255 bytes"); return 0; }
+        if (used) {
+            if (used + 2 > 1024) { gak_format_fail("DNS name exceeds text limit"); return 0; }
+            output[used++] = '.';
+        }
+        for (uint64_t index = 0; index < size; index++) {
+            uint8_t byte = bytes[cursor + 1 + index];
+            if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+                (byte >= '0' && byte <= '9') || byte == '-' || byte == '_') {
+                if (used + 2 > 1024) { gak_format_fail("DNS name exceeds text limit"); return 0; }
+                output[used++] = (char)byte;
+            } else {
+                if (used + 5 > 1024) { gak_format_fail("DNS name exceeds text limit"); return 0; }
+                snprintf(output + used, 5, "\\x%02x", byte);
+                used += 4;
+            }
+        }
+        cursor += 1 + size;
+    }
+}
+
+static int gak_dns_parse(const void *source_pointer, uint64_t selected,
+                         int64_t index, GakDnsInfo *info) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    uint64_t length = source->end - source->start;
+    if (length < 12) { gak_format_fail("truncated DNS header"); return 0; }
+    if (length > 65535) { gak_format_fail("DNS message exceeds 65535 bytes"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t counts[4] = {gak_dns_u16(bytes, 4), gak_dns_u16(bytes, 6),
+                          gak_dns_u16(bytes, 8), gak_dns_u16(bytes, 10)};
+    if (counts[0] + counts[1] + counts[2] + counts[3] > 4096) {
+        gak_format_fail("DNS exceeds 4096 records"); return 0;
+    }
+    memset(info, 0, sizeof(*info));
+    info->id = gak_dns_u16(bytes, 0);
+    info->flags = gak_dns_u16(bytes, 2);
+    info->questions = counts[0];
+    info->answers = counts[1];
+    uint64_t offset = 12;
+    int found = 0;
+    for (uint64_t item = 0; item < counts[0]; item++) {
+        char name[1024];
+        if (!gak_dns_name(bytes, length, &offset, name)) return 0;
+        if (length - offset < 4) { gak_format_fail("truncated DNS question"); return 0; }
+        if (selected == 1 && index >= 0 && item == (uint64_t)index) {
+            memcpy(info->name, name, strlen(name) + 1);
+            info->kind = gak_dns_u16(bytes, offset);
+            info->class = gak_dns_u16(bytes, offset + 2);
+            found = 1;
+        }
+        offset += 4;
+    }
+    uint64_t record_count = counts[1] + counts[2] + counts[3];
+    for (uint64_t item = 0; item < record_count; item++) {
+        char name[1024];
+        if (!gak_dns_name(bytes, length, &offset, name)) return 0;
+        if (length - offset < 10) {
+            gak_format_fail("truncated DNS resource record"); return 0;
+        }
+        uint64_t kind = gak_dns_u16(bytes, offset);
+        uint64_t class = gak_dns_u16(bytes, offset + 2);
+        uint64_t ttl = ((uint32_t)bytes[offset + 4] << 24) |
+                       ((uint32_t)bytes[offset + 5] << 16) |
+                       ((uint32_t)bytes[offset + 6] << 8) | bytes[offset + 7];
+        uint64_t size = gak_dns_u16(bytes, offset + 8);
+        offset += 10;
+        if (size > length - offset) {
+            gak_format_fail("DNS resource data outside captured Source"); return 0;
+        }
+        if (selected == 2 && item < counts[1] && index >= 0 && item == (uint64_t)index) {
+            memcpy(info->name, name, strlen(name) + 1);
+            info->kind = kind;
+            info->class = class;
+            info->ttl = ttl;
+            info->data_start = offset;
+            info->data_end = offset + size;
+            found = 1;
+        }
+        offset += size;
+    }
+    if (selected && !found) { gak_format_fail("DNS record index out of range"); return 0; }
+    return 1;
+}
+
+uint64_t gak_native_formats_dns_number(const void *source, int64_t index, uint64_t part) {
+    GakDnsInfo info;
+    uint64_t selected = part >= 6 ? 2 : part >= 4 ? 1 : 0;
+    if (!gak_dns_parse(source, selected, index, &info)) return 0;
+    switch (part) {
+        case 0: return info.id;
+        case 1: return info.flags;
+        case 2: return info.questions;
+        case 3: return info.answers;
+        case 4: case 6: return info.kind;
+        case 5: case 7: return info.class;
+        default: return info.ttl;
+    }
+}
+
+void *gak_native_formats_dns_text(const void *source, int64_t index, uint64_t selected) {
+    GakDnsInfo info;
+    if (!gak_dns_parse(source, selected, index, &info)) return NULL;
+    return gak_format_box(info.name, strlen(info.name));
+}
+
+void *gak_native_formats_dns_data(const void *source, int64_t index) {
+    GakDnsInfo info;
+    if (!gak_dns_parse(source, 2, index, &info)) return NULL;
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, info.data_start, info.data_end, 0, 0);
+}
+
+typedef struct {
     uint64_t previous_size, size, flags, body_start, body_end;
 } GakGlibcChunk;
 

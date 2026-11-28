@@ -7303,6 +7303,40 @@ impl Runtime {
                     }
                 })
             }
+            ("dns_id_u64" | "dns_flags_u64" | "dns_question_count" | "dns_answer_count", [source]) => {
+                let source = source.as_source()?;
+                let message = formats::dns_message(source.bytes())?;
+                Ok(match name {
+                    "dns_id_u64" => Value::UInt(message.id as u64),
+                    "dns_flags_u64" => Value::UInt(message.flags as u64),
+                    "dns_question_count" => Value::Int(message.questions.len() as i64),
+                    _ => Value::Int(message.answers.len() as i64),
+                })
+            }
+            ("dns_question_name" | "dns_question_type_u64" | "dns_question_class_u64" |
+             "dns_answer_name" | "dns_answer_type_u64" | "dns_answer_class_u64" |
+             "dns_answer_ttl_u64" | "dns_answer_data", [source, index]) => {
+                let source = source.as_source()?;
+                let index = usize::try_from(index.as_int()?).map_err(|_| "DNS record index out of range")?;
+                let message = formats::dns_message(source.bytes())?;
+                if name.starts_with("dns_question_") {
+                    let question = message.questions.get(index).ok_or("DNS record index out of range")?;
+                    Ok(match name {
+                        "dns_question_name" => Value::Str(question.name.clone()),
+                        "dns_question_type_u64" => Value::UInt(question.kind as u64),
+                        _ => Value::UInt(question.class as u64),
+                    })
+                } else {
+                    let answer = message.answers.get(index).ok_or("DNS record index out of range")?;
+                    Ok(match name {
+                        "dns_answer_name" => Value::Str(answer.name.clone()),
+                        "dns_answer_type_u64" => Value::UInt(answer.kind as u64),
+                        "dns_answer_class_u64" => Value::UInt(answer.class as u64),
+                        "dns_answer_ttl_u64" => Value::UInt(answer.ttl as u64),
+                        _ => Value::Source(Arc::new(Source::view(source.clone(), answer.data_start, answer.data_end)?)),
+                    })
+                }
+            }
             ("ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
              "ipv4_source" | "ipv4_destination" | "ipv4_payload", [source]) => {
                 let source = source.as_source()?;
@@ -9939,6 +9973,12 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
          "glibc_chunk_flags_u64") => (&[Source, Int, Int], UInt),
         ("formats", "glibc_chunk_body") => (&[Source, Int, Int], Source),
+        ("formats", "dns_id_u64" | "dns_flags_u64") => (&[Source], UInt),
+        ("formats", "dns_question_count" | "dns_answer_count") => (&[Source], Int),
+        ("formats", "dns_question_name" | "dns_answer_name") => (&[Source, Int], Str),
+        ("formats", "dns_question_type_u64" | "dns_question_class_u64" |
+         "dns_answer_type_u64" | "dns_answer_class_u64" | "dns_answer_ttl_u64") => (&[Source, Int], UInt),
+        ("formats", "dns_answer_data") => (&[Source, Int], Source),
         ("formats", "ipv4_protocol" | "ipv4_fragment_offset") => (&[Source], Int),
         ("formats", "ipv4_more_fragments") => (&[Source], Type::Bool),
         ("formats", "ipv4_source" | "ipv4_destination") => (&[Source], Str),

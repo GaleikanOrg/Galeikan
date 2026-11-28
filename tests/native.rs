@@ -400,6 +400,51 @@ fn glibc_chunk_metadata_and_body_match_across_engines() {
 }
 
 #[test]
+fn dns_packet_views_match_across_engines() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("dns-packet.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet packet = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet data = formats.dns_answer_data(packet, 0)\nprint formats.dns_id_u64(packet)\nprint formats.dns_flags_u64(packet)\nprint formats.dns_question_count(packet)\nprint formats.dns_answer_count(packet)\nprint formats.dns_question_name(packet, 0)\nprint formats.dns_question_type_u64(packet, 0)\nprint formats.dns_question_class_u64(packet, 0)\nprint formats.dns_answer_name(packet, 0)\nprint formats.dns_answer_type_u64(packet, 0)\nprint formats.dns_answer_class_u64(packet, 0)\nprint formats.dns_answer_ttl_u64(packet, 0)\nprint bytes.to_hex(binary.extract(data, 0, binary.size(data)))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut packet = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
+    packet.extend_from_slice(b"\x07example\x03com\0");
+    packet.extend_from_slice(&[0, 1, 0, 1]);
+    packet.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 216, 14]);
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let expected = b"4660\n33152\n1\n1\nexample.com\n1\n1\nexample.com\n1\n1\n60\n5db8d80e\n";
+    for engine in ["ast", "vm", "native"] {
+        let encoded = hex(&packet);
+        let output = if engine == "native" {
+            Command::new(&executable).arg(&encoded).output().unwrap()
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+        };
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    for (invalid, reason) in [
+        (packet[..packet.len() - 1].to_vec(), "DNS resource data outside captured Source"),
+        ({ let mut v = packet.clone(); v[30] = 0x1d; v }, "invalid DNS compression pointer"),
+        ({ let mut v = packet.clone(); v[12] = 0x40; v }, "invalid DNS label length"),
+        ({ let mut v = packet.clone(); v[4..6].copy_from_slice(&4097_u16.to_be_bytes()); v }, "DNS exceeds 4096 records"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(&invalid);
+            let output = if engine == "native" {
+                Command::new(&executable).arg(&encoded).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--"]).arg(&encoded).output().unwrap()
+            };
+            assert!(!output.status.success(), "{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcapng_sections_and_packet_blocks_match_across_engines() {
     if !gcc_available() { return; }
     fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {

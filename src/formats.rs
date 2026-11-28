@@ -4252,6 +4252,104 @@ pub fn udp_datagram(bytes: &[u8]) -> Result<TransportSegment, String> {
     })
 }
 
+pub struct DnsQuestion {
+    pub name: String,
+    pub kind: u16,
+    pub class: u16,
+}
+
+pub struct DnsAnswer {
+    pub name: String,
+    pub kind: u16,
+    pub class: u16,
+    pub ttl: u32,
+    pub data_start: usize,
+    pub data_end: usize,
+}
+
+pub struct DnsMessage {
+    pub id: u16,
+    pub flags: u16,
+    pub questions: Vec<DnsQuestion>,
+    pub answers: Vec<DnsAnswer>,
+}
+
+fn dns_name(bytes: &[u8], offset: &mut usize) -> Result<String, String> {
+    let mut cursor = *offset;
+    let mut jumped = false;
+    let mut hops = 0;
+    let mut expanded = 1_usize;
+    let mut labels = Vec::new();
+    loop {
+        let length = *bytes.get(cursor).ok_or("truncated DNS name")?;
+        if length & 0xc0 == 0xc0 {
+            let low = *bytes.get(cursor + 1).ok_or("truncated DNS compression pointer")?;
+            let target = (((length & 0x3f) as usize) << 8) | low as usize;
+            if target >= cursor || hops == 32 {
+                return Err("invalid DNS compression pointer".into());
+            }
+            if !jumped { *offset = cursor + 2; jumped = true; }
+            cursor = target;
+            hops += 1;
+            continue;
+        }
+        if length & 0xc0 != 0 { return Err("invalid DNS label length".into()); }
+        if length == 0 {
+            if !jumped { *offset = cursor + 1; }
+            break;
+        }
+        let end = cursor + 1 + length as usize;
+        let label = bytes.get(cursor + 1..end).ok_or("truncated DNS name")?;
+        expanded += label.len() + 1;
+        if expanded > 255 { return Err("DNS name exceeds 255 bytes".into()); }
+        let mut rendered = String::new();
+        for byte in label {
+            if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_') {
+                rendered.push(*byte as char);
+            } else {
+                rendered.push_str(&format!("\\x{byte:02x}"));
+            }
+        }
+        labels.push(rendered);
+        cursor = end;
+    }
+    Ok(if labels.is_empty() { ".".into() } else { labels.join(".") })
+}
+
+pub fn dns_message(bytes: &[u8]) -> Result<DnsMessage, String> {
+    if bytes.len() < 12 { return Err("truncated DNS header".into()); }
+    if bytes.len() > 65535 { return Err("DNS message exceeds 65535 bytes".into()); }
+    let read16 = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let counts = [read16(4) as usize, read16(6) as usize,
+                  read16(8) as usize, read16(10) as usize];
+    if counts.iter().sum::<usize>() > 4096 { return Err("DNS exceeds 4096 records".into()); }
+    let mut offset = 12;
+    let mut questions = Vec::with_capacity(counts[0]);
+    let mut answers = Vec::with_capacity(counts[1]);
+    for _ in 0..counts[0] {
+        let name = dns_name(bytes, &mut offset)?;
+        if bytes.len() - offset < 4 { return Err("truncated DNS question".into()); }
+        questions.push(DnsQuestion { name, kind: read16(offset), class: read16(offset + 2) });
+        offset += 4;
+    }
+    for index in 0..(counts[1] + counts[2] + counts[3]) {
+        let name = dns_name(bytes, &mut offset)?;
+        if bytes.len() - offset < 10 { return Err("truncated DNS resource record".into()); }
+        let kind = read16(offset);
+        let class = read16(offset + 2);
+        let ttl = u32::from_be_bytes(bytes[offset + 4..offset + 8].try_into().unwrap());
+        let size = read16(offset + 8) as usize;
+        offset += 10;
+        let end = offset + size;
+        if end > bytes.len() { return Err("DNS resource data outside captured Source".into()); }
+        if index < counts[1] {
+            answers.push(DnsAnswer { name, kind, class, ttl, data_start: offset, data_end: end });
+        }
+        offset = end;
+    }
+    Ok(DnsMessage { id: read16(0), flags: read16(2), questions, answers })
+}
+
 pub struct PcapPacket {
     pub start: usize,
     pub end: usize,

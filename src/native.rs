@@ -5249,6 +5249,58 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("dns_id_u64" | "dns_flags_u64" | "dns_question_count" | "dns_answer_count", [source]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                self.uses_formats = true;
+                let part = match name {
+                    "dns_id_u64" => 0, "dns_flags_u64" => 1,
+                    "dns_question_count" => 2, _ => 3,
+                };
+                writeln!(self.code, "    mov {}, rax\n    mov {}, 0\n    mov {}, {part}\n    call gak_native_formats_dns_number",
+                    self.arg0(), self.arg1(), self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if part >= 2 { Scalar::Int } else { Scalar::UInt });
+            }
+            ("dns_question_name" | "dns_question_type_u64" | "dns_question_class_u64" |
+             "dns_answer_name" | "dns_answer_type_u64" | "dns_answer_class_u64" |
+             "dns_answer_ttl_u64" | "dns_answer_data", [source, index]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax",
+                    self.arg0(), source_slot * 8, self.arg1()).unwrap();
+                self.uses_formats = true;
+                if name == "dns_answer_data" {
+                    self.code.push_str("    call gak_native_formats_dns_data\n");
+                    return self.formats_range_result();
+                }
+                if name.ends_with("_name") {
+                    let selected = if name.starts_with("dns_question_") { 1 } else { 2 };
+                    writeln!(self.code, "    mov {}, {selected}\n    call gak_native_formats_dns_text", self.arg2()).unwrap();
+                    let ready = self.label();
+                    writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                    return Ok(Scalar::Str);
+                }
+                let part = match name {
+                    "dns_question_type_u64" => 4,
+                    "dns_question_class_u64" => 5,
+                    "dns_answer_type_u64" => 6,
+                    "dns_answer_class_u64" => 7,
+                    _ => 8,
+                };
+                writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_dns_number", self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::UInt);
+            }
             ("glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
              "glibc_chunk_flags_u64" | "glibc_chunk_body", [source, offset, bitness]) => {
                 let mut slots = Vec::new();

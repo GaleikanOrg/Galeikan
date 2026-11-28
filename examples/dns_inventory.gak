@@ -1,0 +1,23 @@
+# Inspect a DNS wire message supplied as hexadecimal bytes.
+# Run with: galeikan run examples/dns_inventory.gak -- <dns-hex>
+# A TCP DNS message must have its two-byte length prefix removed first.
+import std.binary
+import std.bytes
+import std.cli
+import std.formats
+import std.iter
+
+let packet = binary.snapshot(binary.from_hex(cli.arg(0)))
+print formats.dns_id_u64(packet)
+print formats.dns_flags_u64(packet)
+for index in iter.range(formats.dns_question_count(packet)) {
+    print formats.dns_question_name(packet, index)
+    print formats.dns_question_type_u64(packet, index)
+}
+for index in iter.range(formats.dns_answer_count(packet)) {
+    let data = formats.dns_answer_data(packet, index)
+    print formats.dns_answer_name(packet, index)
+    print formats.dns_answer_type_u64(packet, index)
+    print formats.dns_answer_ttl_u64(packet, index)
+    print bytes.to_hex(binary.extract(data, 0, binary.size(data)))
+}
