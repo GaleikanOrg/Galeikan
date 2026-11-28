@@ -1,0 +1,19 @@
+requires { file.read }
+import std.binary
+import std.cli
+import std.formats
+import std.iter
+
+let capture = binary.analyze(cli.arg(0), 16777216)
+let packets = formats.pcapng_count(capture)
+
+print "PCAPNG packets:"
+print packets
+for index in iter.range(0, packets) {
+    print index
+    print formats.pcapng_section_u64(capture, index)
+    print formats.pcapng_interface_u64(capture, index)
+    print formats.pcapng_link_type_u64(capture, index)
+    print formats.pcapng_captured_size(capture, index)
+    print formats.pcapng_original_size(capture, index)
+}

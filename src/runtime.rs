@@ -7279,6 +7279,31 @@ impl Runtime {
                     Value::UInt(capture.link_type as u64)
                 })
             }
+            ("pcapng_count", [source]) => {
+                let source = source.as_source()?;
+                Ok(Value::Int(formats::pcapng_packets(source.bytes())?.len() as i64))
+            }
+            ("pcapng_link_type_u64" | "pcapng_interface_u64" | "pcapng_section_u64" |
+             "pcapng_timestamp_ticks_u64" | "pcapng_captured_size" | "pcapng_original_size" |
+             "pcapng_data", [source, index]) => {
+                let source = source.as_source()?;
+                let index = usize::try_from(index.as_int()?).map_err(|_| "PCAPNG packet index out of range")?;
+                let packets = formats::pcapng_packets(source.bytes())?;
+                let packet = packets.get(index).ok_or("PCAPNG packet index out of range")?;
+                Ok(match name {
+                    "pcapng_link_type_u64" => Value::UInt(packet.link_type as u64),
+                    "pcapng_interface_u64" => Value::UInt(packet.interface_id as u64),
+                    "pcapng_section_u64" => Value::UInt(packet.section_index),
+                    "pcapng_timestamp_ticks_u64" => Value::UInt(packet.timestamp_ticks
+                        .ok_or("PCAPNG packet has no timestamp")?),
+                    "pcapng_captured_size" => Value::Int((packet.end - packet.start) as i64),
+                    "pcapng_original_size" => Value::Int(packet.original_size as i64),
+                    _ => {
+                        if packet.start == packet.end { return Err("PCAPNG packet has no captured data".into()); }
+                        Value::Source(Arc::new(Source::view(source.clone(), packet.start, packet.end)?))
+                    }
+                })
+            }
             ("pcap_timestamp_ns_u64" | "pcap_captured_size" | "pcap_original_size" | "pcap_data", [source, index]) => {
                 let source = source.as_source()?;
                 let index = usize::try_from(index.as_int()?).map_err(|_| "PCAP packet index out of range")?;
@@ -9821,6 +9846,14 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "probe") => (&[Source], Format),
         ("formats", "archive_count") => (&[Source], Int),
         ("formats", "pcap_count") => (&[Source], Int),
+        ("formats", "pcapng_count") => (&[Source], Int),
+        ("formats", "pcapng_link_type_u64") => (&[Source, Int], UInt),
+        ("formats", "pcapng_interface_u64") => (&[Source, Int], UInt),
+        ("formats", "pcapng_section_u64") => (&[Source, Int], UInt),
+        ("formats", "pcapng_timestamp_ticks_u64") => (&[Source, Int], UInt),
+        ("formats", "pcapng_captured_size") => (&[Source, Int], Int),
+        ("formats", "pcapng_original_size") => (&[Source, Int], Int),
+        ("formats", "pcapng_data") => (&[Source, Int], Source),
         ("formats", "pcap_link_type_u64") => (&[Source], UInt),
         ("formats", "pcap_timestamp_ns_u64") => (&[Source, Int], UInt),
         ("formats", "pcap_captured_size") => (&[Source, Int], Int),

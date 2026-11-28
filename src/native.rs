@@ -5249,6 +5249,47 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("pcapng_count", [source]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err("formats.pcapng_count expects Source".into());
+                }
+                self.uses_formats = true;
+                writeln!(self.code, "    mov {}, rax\n    call gak_native_formats_pcapng_count", self.arg0()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_formats_error]\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::Int);
+            }
+            ("pcapng_link_type_u64" | "pcapng_interface_u64" | "pcapng_section_u64" |
+             "pcapng_timestamp_ticks_u64" | "pcapng_captured_size" | "pcapng_original_size" |
+             "pcapng_data", [source, index]) => {
+                if self.expr(source, scope)? != Scalar::Source {
+                    return Err(format!("formats.{name} expects Source"));
+                }
+                let source_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", source_slot * 8).unwrap();
+                if self.expr(index, scope)? != Scalar::Int {
+                    return Err(format!("formats.{name} index must be i64"));
+                }
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax",
+                    self.arg0(), source_slot * 8, self.arg1()).unwrap();
+                self.uses_formats = true;
+                if name == "pcapng_data" {
+                    self.code.push_str("    call gak_native_formats_pcapng_data\n");
+                    return self.formats_range_result();
+                }
+                let part = match name {
+                    "pcapng_link_type_u64" => 0,
+                    "pcapng_interface_u64" => 1,
+                    "pcapng_section_u64" => 2,
+                    "pcapng_timestamp_ticks_u64" => 3,
+                    "pcapng_captured_size" => 4,
+                    _ => 5,
+                };
+                writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_pcapng_number", self.arg2()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(if part <= 3 { Scalar::UInt } else { Scalar::Int });
+            }
             ("pcap_count" | "pcap_link_type_u64", [source]) => {
                 if self.expr(source, scope)? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));

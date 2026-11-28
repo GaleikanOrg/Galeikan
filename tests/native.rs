@@ -190,6 +190,128 @@ fn ar_archives_extract_members_for_iced_disassembly_across_engines() {
 }
 
 #[test]
+fn pcapng_sections_and_packet_blocks_match_across_engines() {
+    if !gcc_available() { return; }
+    fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {
+        let length = (body.len() + 12) as u32;
+        assert_eq!(length & 3, 0);
+        out.extend_from_slice(&if big { kind.to_be_bytes() } else { kind.to_le_bytes() });
+        out.extend_from_slice(&if big { length.to_be_bytes() } else { length.to_le_bytes() });
+        out.extend_from_slice(body);
+        out.extend_from_slice(&if big { length.to_be_bytes() } else { length.to_le_bytes() });
+    }
+    fn put16(out: &mut Vec<u8>, value: u16, big: bool) {
+        out.extend_from_slice(&if big { value.to_be_bytes() } else { value.to_le_bytes() });
+    }
+    fn put32(out: &mut Vec<u8>, value: u32, big: bool) {
+        out.extend_from_slice(&if big { value.to_be_bytes() } else { value.to_le_bytes() });
+    }
+    let mut capture = Vec::new();
+    for (big, link_type, packet_bytes, timestamp) in [
+        (false, 1_u16, vec![1, 2, 3], 0x1_0000_0002_u64),
+        (true, 101_u16, vec![0xde, 0xad, 0xbe, 0xef], 7_u64),
+    ] {
+        let mut section = Vec::from(if big { b"\x1a\x2b\x3c\x4d".as_slice() }
+                                    else { b"\x4d\x3c\x2b\x1a".as_slice() });
+        put16(&mut section, 1, big);
+        put16(&mut section, 0, big);
+        section.extend_from_slice(&[0xff; 8]);
+        block(&mut capture, 0x0a0d0d0a, &section, big);
+        let mut interface = Vec::new();
+        put16(&mut interface, link_type, big);
+        put16(&mut interface, 0, big);
+        put32(&mut interface, 64, big);
+        block(&mut capture, 1, &interface, big);
+        let mut packet = Vec::new();
+        put32(&mut packet, 0, big);
+        put32(&mut packet, (timestamp >> 32) as u32, big);
+        put32(&mut packet, timestamp as u32, big);
+        put32(&mut packet, packet_bytes.len() as u32, big);
+        put32(&mut packet, if big { 4 } else { 5 }, big);
+        packet.extend_from_slice(&packet_bytes);
+        packet.resize((packet.len() + 3) & !3, 0);
+        block(&mut capture, 6, &packet, big);
+        if !big {
+            let mut simple = Vec::new();
+            put32(&mut simple, 2, big);
+            simple.extend_from_slice(&[0x90, 0xc3, 0, 0]);
+            block(&mut capture, 3, &simple, big);
+            block(&mut capture, 0x80000001, &[0, 0, 0, 0], big);
+        }
+    }
+    let s = Sandbox::new();
+    let sample = s.0.join("mixed.pcapng");
+    fs::write(&sample, &capture).unwrap();
+    let script = s.write("pcapng.gak", "requires { file.read }\nimport std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet capture = binary.analyze(cli.arg(0), 4096)\nlet index = cli.int(1)\nlet data = formats.pcapng_data(capture, index)\nprint formats.pcapng_count(capture)\nprint formats.pcapng_link_type_u64(capture, index)\nprint formats.pcapng_section_u64(capture, index)\nprint formats.pcapng_interface_u64(capture, index)\nprint formats.pcapng_captured_size(capture, index)\nprint formats.pcapng_original_size(capture, index)\nprint bytes.to_hex(binary.extract(data, 0, formats.pcapng_captured_size(capture, index)))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (index, expected) in [
+        ("0", "3\n1\n0\n0\n3\n5\n010203\n"),
+        ("1", "3\n1\n0\n0\n2\n2\n90c3\n"),
+        ("2", "3\n101\n1\n0\n4\n4\ndeadbeef\n"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            };
+            assert!(output.status.success(), "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected.as_bytes(), "{index}/{engine}");
+        }
+    }
+    let timestamp_script = s.write("pcapng-time.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet capture = binary.analyze(cli.arg(0), 4096)\nprint formats.pcapng_timestamp_ticks_u64(capture, cli.int(1))\n");
+    let built = s.compile(&timestamp_script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let timestamp_executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (index, expected) in [("0", Some("4294967298\n")), ("1", None), ("2", Some("7\n"))] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&timestamp_executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&timestamp_script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&sample).arg(index).output().unwrap()
+            };
+            match expected {
+                Some(text) => { assert!(output.status.success(), "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr)); assert_eq!(output.stdout, text.as_bytes()); }
+                None => { assert!(!output.status.success(), "{index}/{engine}"); assert!(String::from_utf8_lossy(&output.stderr).contains("PCAPNG packet has no timestamp")); }
+            }
+        }
+    }
+    for (file, bytes, error) in [
+        ("short.pcapng", capture[..10].to_vec(), "truncated PCAPNG block header"),
+        ("magic.pcapng", { let mut v = capture.clone(); v[8..12].fill(0); v }, "invalid PCAPNG byte-order magic"),
+        ("length.pcapng", { let mut v = capture.clone(); v[4..8].fill(0); v }, "invalid PCAPNG block length"),
+        ("trailer.pcapng", { let mut v = capture.clone(); v[24..28].fill(0); v }, "PCAPNG block length trailer mismatch"),
+        ("version.pcapng", { let mut v = capture.clone(); v[12..14].copy_from_slice(&2_u16.to_le_bytes()); v }, "unsupported PCAPNG version"),
+        ("interface.pcapng", { let mut v = capture.clone(); v[56..60].copy_from_slice(&1_u32.to_le_bytes()); v }, "PCAPNG packet references unknown interface"),
+        ("simple.pcapng", { let mut v = capture.clone(); v[92..96].copy_from_slice(&5_u32.to_le_bytes()); v }, "PCAPNG packet extends beyond block"),
+    ] {
+        let invalid = s.0.join(file);
+        fs::write(&invalid, bytes).unwrap();
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(&invalid).arg("0").output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(&invalid).arg("0").output().unwrap()
+            };
+            assert!(!output.status.success(), "{file}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(error),
+                "{file}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcap_packet_views_match_across_engines_and_reject_malformed_captures() {
     if !gcc_available() { return; }
     let s = Sandbox::new();

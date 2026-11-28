@@ -4155,6 +4155,118 @@ pub fn pcap_capture(bytes: &[u8]) -> Result<PcapCapture, String> {
     Ok(PcapCapture { link_type, packets })
 }
 
+pub struct PcapNgPacket {
+    pub start: usize,
+    pub end: usize,
+    pub original_size: u32,
+    pub link_type: u16,
+    pub interface_id: u32,
+    pub section_index: u64,
+    pub timestamp_ticks: Option<u64>,
+}
+
+pub fn pcapng_packets(bytes: &[u8]) -> Result<Vec<PcapNgPacket>, String> {
+    struct Interface { link_type: u16, snaplen: u32 }
+    let mut packets = Vec::new();
+    let mut interfaces: Vec<Interface> = Vec::new();
+    let mut cursor = 0_usize;
+    let mut big = false;
+    let mut seen_section = false;
+    let mut section_index = 0_u64;
+    let mut blocks = 0_usize;
+    while cursor < bytes.len() {
+        if bytes.len() - cursor < 12 { return Err("truncated PCAPNG block header".into()); }
+        let section = &bytes[cursor..cursor + 4] == b"\x0a\x0d\x0d\x0a";
+        if section {
+            if bytes.len() - cursor < 28 { return Err("truncated PCAPNG section header".into()); }
+            big = match &bytes[cursor + 8..cursor + 12] {
+                b"\x1a\x2b\x3c\x4d" => true,
+                b"\x4d\x3c\x2b\x1a" => false,
+                _ => return Err("invalid PCAPNG byte-order magic".into()),
+            };
+        } else if !seen_section {
+            return Err("not a PCAPNG capture".into());
+        }
+        let read16 = |offset: usize| -> u16 {
+            let raw: [u8; 2] = bytes[offset..offset + 2].try_into().unwrap();
+            if big { u16::from_be_bytes(raw) } else { u16::from_le_bytes(raw) }
+        };
+        let read32 = |offset: usize| -> u32 {
+            let raw: [u8; 4] = bytes[offset..offset + 4].try_into().unwrap();
+            if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) }
+        };
+        let length = read32(cursor + 4) as usize;
+        if length < 12 || length & 3 != 0 || length > bytes.len() - cursor {
+            return Err("invalid PCAPNG block length".into());
+        }
+        let end = cursor + length;
+        if read32(end - 4) as usize != length {
+            return Err("PCAPNG block length trailer mismatch".into());
+        }
+        if blocks >= 200_000 { return Err("PCAPNG exceeds 200000 blocks".into()); }
+        blocks += 1;
+        let kind = read32(cursor);
+        match kind {
+            0x0a0d0d0a => {
+                if length < 28 { return Err("truncated PCAPNG section header".into()); }
+                if read16(cursor + 12) != 1 || read16(cursor + 14) != 0 {
+                    return Err("unsupported PCAPNG version".into());
+                }
+                if seen_section { section_index += 1; }
+                seen_section = true;
+                interfaces.clear();
+            }
+            1 => {
+                if length < 20 { return Err("truncated PCAPNG interface block".into()); }
+                if interfaces.len() >= 1024 { return Err("PCAPNG exceeds 1024 interfaces per section".into()); }
+                interfaces.push(Interface { link_type: read16(cursor + 8), snaplen: read32(cursor + 12) });
+            }
+            6 | 3 => {
+                if length < if kind == 6 { 32 } else { 16 } {
+                    return Err("truncated PCAPNG packet block".into());
+                }
+                let interface_id = if kind == 6 { read32(cursor + 8) } else { 0 };
+                let interface = interfaces.get(interface_id as usize)
+                    .ok_or("PCAPNG packet references unknown interface")?;
+                let original_size = read32(cursor + if kind == 6 { 24 } else { 8 });
+                let captured = if kind == 6 {
+                    read32(cursor + 20)
+                } else if interface.snaplen == 0 {
+                    original_size
+                } else {
+                    original_size.min(interface.snaplen)
+                };
+                if captured > 16 * 1024 * 1024 ||
+                    (interface.snaplen != 0 && captured > interface.snaplen) {
+                    return Err("PCAPNG packet exceeds capture limit".into());
+                }
+                let start = cursor + if kind == 6 { 28 } else { 12 };
+                let padded = (captured as usize + 3) & !3;
+                if padded > end - 4 - start || (kind == 3 && padded != end - 4 - start) {
+                    return Err("PCAPNG packet extends beyond block".into());
+                }
+                if packets.len() >= 100_000 { return Err("PCAPNG exceeds 100000 packets".into()); }
+                let timestamp_ticks = if kind == 6 {
+                    Some(((read32(cursor + 12) as u64) << 32) | read32(cursor + 16) as u64)
+                } else { None };
+                packets.push(PcapNgPacket {
+                    start,
+                    end: start + captured as usize,
+                    original_size,
+                    link_type: interface.link_type,
+                    interface_id,
+                    section_index,
+                    timestamp_ticks,
+                });
+            }
+            _ => {}
+        }
+        cursor = end;
+    }
+    if !seen_section { return Err("not a PCAPNG capture".into()); }
+    Ok(packets)
+}
+
 pub struct ArchiveMember {
     pub name: String,
     pub start: usize,

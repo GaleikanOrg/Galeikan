@@ -6371,6 +6371,150 @@ void *gak_native_formats_pcap_data(const void *source, int64_t index) {
 }
 
 typedef struct {
+    uint16_t link_type;
+    uint32_t snaplen;
+} GakPcapngInterface;
+
+typedef struct {
+    uint64_t start, end, original_size, link_type, interface_id, section_index;
+    uint64_t timestamp_ticks;
+    int has_timestamp;
+} GakPcapngPacket;
+
+static int gak_pcapng_scan(const void *source_pointer, int64_t selected,
+                           GakPcapngPacket *packet, uint64_t *count) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    const uint8_t *bytes = source->backing + 8 + source->start;
+    uint64_t length = source->end - source->start;
+    uint64_t cursor = 0, blocks = 0, packet_count = 0, section_index = 0;
+    GakPcapngInterface interfaces[1024];
+    uint64_t interface_count = 0;
+    int big = 0, seen_section = 0;
+    while (cursor < length) {
+        if (length - cursor < 12) { gak_format_fail("truncated PCAPNG block header"); return 0; }
+        int section = memcmp(bytes + cursor, "\x0a\x0d\x0d\x0a", 4) == 0;
+        if (section) {
+            if (length - cursor < 28) { gak_format_fail("truncated PCAPNG section header"); return 0; }
+            if (memcmp(bytes + cursor + 8, "\x1a\x2b\x3c\x4d", 4) == 0) big = 1;
+            else if (memcmp(bytes + cursor + 8, "\x4d\x3c\x2b\x1a", 4) == 0) big = 0;
+            else { gak_format_fail("invalid PCAPNG byte-order magic"); return 0; }
+        } else if (!seen_section) { gak_format_fail("not a PCAPNG capture"); return 0; }
+        uint64_t block_length = gak_pcap_u32(bytes + cursor + 4, big);
+        if (block_length < 12 || (block_length & 3) || block_length > length - cursor) {
+            gak_format_fail("invalid PCAPNG block length"); return 0;
+        }
+        uint64_t end = cursor + block_length;
+        if (gak_pcap_u32(bytes + end - 4, big) != block_length) {
+            gak_format_fail("PCAPNG block length trailer mismatch"); return 0;
+        }
+        if (blocks >= 200000) { gak_format_fail("PCAPNG exceeds 200000 blocks"); return 0; }
+        blocks++;
+        uint32_t kind = gak_pcap_u32(bytes + cursor, big);
+        if (kind == 0x0a0d0d0a) {
+            if (block_length < 28) { gak_format_fail("truncated PCAPNG section header"); return 0; }
+            if (gak_pcap_u16(bytes + cursor + 12, big) != 1 ||
+                gak_pcap_u16(bytes + cursor + 14, big) != 0) {
+                gak_format_fail("unsupported PCAPNG version"); return 0;
+            }
+            if (seen_section) section_index++;
+            seen_section = 1;
+            interface_count = 0;
+        } else if (kind == 1) {
+            if (block_length < 20) { gak_format_fail("truncated PCAPNG interface block"); return 0; }
+            if (interface_count >= 1024) {
+                gak_format_fail("PCAPNG exceeds 1024 interfaces per section"); return 0;
+            }
+            interfaces[interface_count++] = (GakPcapngInterface){
+                gak_pcap_u16(bytes + cursor + 8, big),
+                gak_pcap_u32(bytes + cursor + 12, big)};
+        } else if (kind == 6 || kind == 3) {
+            if (block_length < (kind == 6 ? 32u : 16u)) {
+                gak_format_fail("truncated PCAPNG packet block"); return 0;
+            }
+            uint32_t interface_id = kind == 6 ? gak_pcap_u32(bytes + cursor + 8, big) : 0;
+            if (interface_id >= interface_count) {
+                gak_format_fail("PCAPNG packet references unknown interface"); return 0;
+            }
+            GakPcapngInterface interface = interfaces[interface_id];
+            uint32_t original = gak_pcap_u32(bytes + cursor + (kind == 6 ? 24 : 8), big);
+            uint32_t captured = kind == 6 ? gak_pcap_u32(bytes + cursor + 20, big) :
+                (interface.snaplen ? (original < interface.snaplen ? original : interface.snaplen) : original);
+            if (captured > 16u * 1024u * 1024u ||
+                (interface.snaplen && captured > interface.snaplen)) {
+                gak_format_fail("PCAPNG packet exceeds capture limit"); return 0;
+            }
+            uint64_t start = cursor + (kind == 6 ? 28 : 12);
+            uint64_t padded = ((uint64_t)captured + 3u) & ~3ull;
+            if (padded > end - 4 - start || (kind == 3 && padded != end - 4 - start)) {
+                gak_format_fail("PCAPNG packet extends beyond block"); return 0;
+            }
+            if (packet_count >= 100000) { gak_format_fail("PCAPNG exceeds 100000 packets"); return 0; }
+            if (selected >= 0 && (uint64_t)selected == packet_count) {
+                uint64_t ticks = kind == 6 ?
+                    ((uint64_t)gak_pcap_u32(bytes + cursor + 12, big) << 32) |
+                    gak_pcap_u32(bytes + cursor + 16, big) : 0;
+                *packet = (GakPcapngPacket){start, start + captured, original,
+                    interface.link_type, interface_id, section_index, ticks, kind == 6};
+            }
+            packet_count++;
+        }
+        cursor = end;
+    }
+    if (!seen_section) { gak_format_fail("not a PCAPNG capture"); return 0; }
+    if (selected >= 0 && (uint64_t)selected >= packet_count) {
+        gak_format_fail("PCAPNG packet index out of range"); return 0;
+    }
+    *count = packet_count;
+    return 1;
+}
+
+int64_t gak_native_formats_pcapng_count(const void *source) {
+    uint64_t count;
+    if (!gak_pcapng_scan(source, -1, NULL, &count)) return -1;
+    return (int64_t)count;
+}
+
+uint64_t gak_native_formats_pcapng_number(const void *source, int64_t index, uint64_t part) {
+    GakPcapngPacket packet;
+    uint64_t count;
+    if (index < 0 || !gak_pcapng_scan(source, index, &packet, &count)) {
+        if (index < 0) gak_format_fail("PCAPNG packet index out of range");
+        return 0;
+    }
+    switch (part) {
+        case 0: return packet.link_type;
+        case 1: return packet.interface_id;
+        case 2: return packet.section_index;
+        case 3:
+            if (!packet.has_timestamp) { gak_format_fail("PCAPNG packet has no timestamp"); return 0; }
+            return packet.timestamp_ticks;
+        case 4: return packet.end - packet.start;
+        default: return packet.original_size;
+    }
+}
+
+void *gak_native_formats_pcapng_data(const void *source, int64_t index) {
+    GakPcapngPacket packet;
+    uint64_t count;
+    if (index < 0 || !gak_pcapng_scan(source, index, &packet, &count)) {
+        if (index < 0) gak_format_fail("PCAPNG packet index out of range");
+        return NULL;
+    }
+    if (packet.start == packet.end) { gak_format_fail("PCAPNG packet has no captured data"); return NULL; }
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, packet.start, packet.end, 0, 0);
+}
+
+typedef struct {
     const uint8_t *name;
     uint64_t name_size;
     uint64_t start;
