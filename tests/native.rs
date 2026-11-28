@@ -346,6 +346,60 @@ fn ipv6_extension_views_match_across_engines() {
 }
 
 #[test]
+fn glibc_chunk_metadata_and_body_match_across_engines() {
+    if !gcc_available() { return; }
+    let s = Sandbox::new();
+    let script = s.write("glibc-chunk.gak", "import std.binary\nimport std.bytes\nimport std.cli\nimport std.formats\nlet source = binary.snapshot(binary.from_hex(cli.arg(0)))\nlet offset = cli.int(1)\nlet bits = cli.int(2)\nlet body = formats.glibc_chunk_body(source, offset, bits)\nprint formats.glibc_chunk_prev_size_u64(source, offset, bits)\nprint formats.glibc_chunk_size_u64(source, offset, bits)\nprint formats.glibc_chunk_flags_u64(source, offset, bits)\nprint bytes.to_hex(binary.extract(body, 0, binary.size(body)))\n");
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut chunk64 = vec![0_u8; 8 + 32];
+    chunk64[8..16].copy_from_slice(&16_u64.to_le_bytes());
+    chunk64[16..24].copy_from_slice(&36_u64.to_le_bytes());
+    chunk64[24..40].copy_from_slice(b"0123456789abcdef");
+    let mut chunk32 = vec![0_u8; 4 + 16];
+    chunk32[4..8].copy_from_slice(&8_u32.to_le_bytes());
+    chunk32[8..12].copy_from_slice(&16_u32.to_le_bytes());
+    chunk32[12..20].copy_from_slice(b"abcdefgh");
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    for (bytes, offset, bits, expected) in [
+        (&chunk64, "8", "64", "16\n32\n4\n30313233343536373839616263646566\n"),
+        (&chunk32, "4", "32", "8\n16\n0\n6162636465666768\n"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(bytes);
+            let output = if engine == "native" {
+                Command::new(&executable).args([&encoded, offset, bits]).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--", &encoded, offset, bits]).output().unwrap()
+            };
+            assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, expected.as_bytes(), "{engine}");
+        }
+    }
+    for (bytes, offset, bits, error) in [
+        (chunk64[..23].to_vec(), "8", "64", "truncated glibc chunk header"),
+        ({ let mut v = chunk64.clone(); v[16..24].copy_from_slice(&8_u64.to_le_bytes()); v }, "8", "64", "invalid glibc chunk size"),
+        (chunk64[..30].to_vec(), "8", "64", "glibc chunk body outside captured Source"),
+        (chunk64.clone(), "-1", "64", "glibc chunk offset out of range"),
+        (chunk64.clone(), "8", "16", "glibc chunk bitness must be 32 or 64"),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let encoded = hex(&bytes);
+            let output = if engine == "native" {
+                Command::new(&executable).args([&encoded, offset, bits]).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&script)
+                    .args(["--engine", engine, "--", &encoded, offset, bits]).output().unwrap()
+            };
+            assert!(!output.status.success(), "{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(error), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}
+
+#[test]
 fn pcapng_sections_and_packet_blocks_match_across_engines() {
     if !gcc_available() { return; }
     fn block(out: &mut Vec<u8>, kind: u32, body: &[u8], big: bool) {

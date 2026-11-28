@@ -50,6 +50,8 @@ Yes. `binary.patch`, `binary.splice`, and the bit-patching functions produce a n
 
 With `requires { process.inspect }`, an explicit `--allow-process <pid|self>` grant, and sufficient OS permissions, `std.process` can enumerate mappings, capture bounded memory ranges, search readable regions, and follow bounded pointer paths. `heap_candidates` identifies mappings that look heap-like; it does not enumerate allocator objects. A mapping can change after enumeration, so a region list is not a frozen process snapshot.
 
+For a known glibc chunk-header address, `std.formats` can read the 32- or 64-bit little-endian size, flag bits, previous-size field, and captured chunk body from a `Source`. This works with a saved dump or an authorized process snapshot. It does not locate every allocation or determine whether an apparent chunk is currently allocated.
+
 ### Can addresses have readable references?
 
 Yes. `process.reference(region, address)` returns a checked text reference containing a region label, PID, mapping start, and offset. `process.resolve` and `process.advance_ref` validate it against a region. The reference is convenient within a research session; it is not a durable pointer across restarts or remapping. See the [runnable example](../examples/process-reference.gak).

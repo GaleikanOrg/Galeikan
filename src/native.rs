@@ -5249,6 +5249,34 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         match (name, args) {
+            ("glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
+             "glibc_chunk_flags_u64" | "glibc_chunk_body", [source, offset, bitness]) => {
+                let mut slots = Vec::new();
+                for (expr, expected) in [(source, Scalar::Source), (offset, Scalar::Int), (bitness, Scalar::Int)] {
+                    if self.expr(expr, scope)? != expected {
+                        return Err(format!("formats.{name} expects Source, i64 offset, and i64 bitness"));
+                    }
+                    let slot = self.reserve_slot()?;
+                    writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+                    slots.push(slot);
+                }
+                self.uses_formats = true;
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]",
+                    self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8).unwrap();
+                if name == "glibc_chunk_body" {
+                    self.code.push_str("    call gak_native_formats_glibc_chunk_body\n");
+                    return self.formats_range_result();
+                }
+                let part = match name {
+                    "glibc_chunk_size_u64" => 0,
+                    "glibc_chunk_prev_size_u64" => 1,
+                    _ => 2,
+                };
+                writeln!(self.code, "    mov {}, {part}\n    call gak_native_formats_glibc_chunk_number", self.arg3()).unwrap();
+                let ready = self.label();
+                writeln!(self.code, "    mov r10, QWORD PTR [rip+gak_formats_error]\n    test r10, r10\n    jz {ready}\n    mov rax, r10\n    jmp gak_analyze_error_dynamic\n{ready}:").unwrap();
+                return Ok(Scalar::UInt);
+            }
             ("ethernet_type_u64" | "ethernet_payload" |
              "ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
              "ipv4_source" | "ipv4_destination" | "ipv4_payload" |

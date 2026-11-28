@@ -7279,6 +7279,22 @@ impl Runtime {
                     Value::Source(Arc::new(Source::view(source.clone(), frame.payload_start, source.bytes().len())?))
                 })
             }
+            ("glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
+             "glibc_chunk_flags_u64" | "glibc_chunk_body", [source, offset, bitness]) => {
+                let source = source.as_source()?;
+                let chunk = formats::glibc_chunk(source.bytes(), offset.as_int()?, bitness.as_int()?)?;
+                Ok(match name {
+                    "glibc_chunk_size_u64" => Value::UInt(chunk.size),
+                    "glibc_chunk_prev_size_u64" => Value::UInt(chunk.previous_size),
+                    "glibc_chunk_flags_u64" => Value::UInt(chunk.flags),
+                    _ => {
+                        if chunk.body_end > source.bytes().len() {
+                            return Err("glibc chunk body outside captured Source".into());
+                        }
+                        Value::Source(Arc::new(Source::view(source.clone(), chunk.body_start, chunk.body_end)?))
+                    }
+                })
+            }
             ("ipv4_protocol" | "ipv4_fragment_offset" | "ipv4_more_fragments" |
              "ipv4_source" | "ipv4_destination" | "ipv4_payload", [source]) => {
                 let source = source.as_source()?;
@@ -9906,6 +9922,9 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "pcap_count") => (&[Source], Int),
         ("formats", "ethernet_type_u64") => (&[Source], UInt),
         ("formats", "ethernet_payload") => (&[Source], Source),
+        ("formats", "glibc_chunk_size_u64" | "glibc_chunk_prev_size_u64" |
+         "glibc_chunk_flags_u64") => (&[Source, Int, Int], UInt),
+        ("formats", "glibc_chunk_body") => (&[Source, Int, Int], Source),
         ("formats", "ipv4_protocol" | "ipv4_fragment_offset") => (&[Source], Int),
         ("formats", "ipv4_more_fragments") => (&[Source], Type::Bool),
         ("formats", "ipv4_source" | "ipv4_destination") => (&[Source], Str),

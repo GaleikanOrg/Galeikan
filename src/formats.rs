@@ -4183,6 +4183,45 @@ pub fn ipv6_packet(bytes: &[u8]) -> Result<Ipv6Packet, String> {
     })
 }
 
+pub struct GlibcChunk {
+    pub previous_size: u64,
+    pub size: u64,
+    pub flags: u64,
+    pub body_start: usize,
+    pub body_end: usize,
+}
+
+pub fn glibc_chunk(bytes: &[u8], offset: i64, bitness: i64) -> Result<GlibcChunk, String> {
+    let word = match bitness {
+        32 => 4_usize,
+        64 => 8_usize,
+        _ => return Err("glibc chunk bitness must be 32 or 64".into()),
+    };
+    let offset = usize::try_from(offset).map_err(|_| "glibc chunk offset out of range")?;
+    if offset > bytes.len() || bytes.len() - offset < 2 * word {
+        return Err("truncated glibc chunk header".into());
+    }
+    let read = |at: usize| -> u64 {
+        let mut value = 0_u64;
+        for (index, byte) in bytes[at..at + word].iter().enumerate() {
+            value |= (*byte as u64) << (index * 8);
+        }
+        value
+    };
+    let previous_size = read(offset);
+    let raw_size = read(offset + word);
+    let size = raw_size & !7;
+    if size < (4 * word) as u64 || size % (2 * word) as u64 != 0 {
+        return Err("invalid glibc chunk size".into());
+    }
+    let body_end = offset.checked_add(usize::try_from(size).map_err(|_| "glibc chunk size out of range")?)
+        .ok_or("glibc chunk size out of range")?;
+    Ok(GlibcChunk {
+        previous_size, size, flags: raw_size & 7,
+        body_start: offset + 2 * word, body_end,
+    })
+}
+
 pub struct TransportSegment {
     pub source_port: u16,
     pub destination_port: u16,

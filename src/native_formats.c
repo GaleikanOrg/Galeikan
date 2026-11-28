@@ -6422,6 +6422,69 @@ void *gak_native_formats_packet_payload(const void *source, uint64_t kind) {
 }
 
 typedef struct {
+    uint64_t previous_size, size, flags, body_start, body_end;
+} GakGlibcChunk;
+
+static int gak_glibc_chunk_parse(const void *source_pointer, int64_t offset,
+                                 int64_t bitness, GakGlibcChunk *chunk) {
+    gak_formats_error = NULL;
+    if (!source_pointer) { gak_format_fail("invalid Source"); return 0; }
+    const GakSourceHead *source = source_pointer;
+    if (!source->backing || source->start > source->end) {
+        gak_format_fail("invalid Source"); return 0;
+    }
+    uint64_t backing_size;
+    memcpy(&backing_size, source->backing, 8);
+    if (source->end > backing_size) { gak_format_fail("invalid Source"); return 0; }
+    uint64_t word;
+    if (bitness == 32) word = 4;
+    else if (bitness == 64) word = 8;
+    else { gak_format_fail("glibc chunk bitness must be 32 or 64"); return 0; }
+    uint64_t length = source->end - source->start;
+    if (offset < 0) { gak_format_fail("glibc chunk offset out of range"); return 0; }
+    uint64_t at = (uint64_t)offset;
+    if (at > length || length - at < 2 * word) {
+        gak_format_fail("truncated glibc chunk header"); return 0;
+    }
+    const uint8_t *bytes = source->backing + 8 + source->start + at;
+    uint64_t previous_size = 0, raw_size = 0;
+    for (uint64_t index = 0; index < word; index++) {
+        previous_size |= (uint64_t)bytes[index] << (index * 8);
+        raw_size |= (uint64_t)bytes[word + index] << (index * 8);
+    }
+    uint64_t size = raw_size & ~(uint64_t)7;
+    if (size < 4 * word || size % (2 * word) != 0) {
+        gak_format_fail("invalid glibc chunk size"); return 0;
+    }
+    if (size > UINT64_MAX - at) {
+        gak_format_fail("glibc chunk size out of range"); return 0;
+    }
+    *chunk = (GakGlibcChunk){previous_size, size, raw_size & 7,
+                              at + 2 * word, at + size};
+    return 1;
+}
+
+uint64_t gak_native_formats_glibc_chunk_number(const void *source, int64_t offset,
+                                                 int64_t bitness, uint64_t part) {
+    GakGlibcChunk chunk;
+    if (!gak_glibc_chunk_parse(source, offset, bitness, &chunk)) return 0;
+    return part == 0 ? chunk.size : part == 1 ? chunk.previous_size : chunk.flags;
+}
+
+void *gak_native_formats_glibc_chunk_body(const void *source, int64_t offset,
+                                          int64_t bitness) {
+    GakGlibcChunk chunk;
+    if (!gak_glibc_chunk_parse(source, offset, bitness, &chunk)) return NULL;
+    const GakSourceHead *head = source;
+    if (chunk.body_end > head->end - head->start) {
+        gak_format_fail("glibc chunk body outside captured Source"); return NULL;
+    }
+    GakFormat format = {0};
+    format.source = source;
+    return gak_format_range(&format, chunk.body_start, chunk.body_end, 0, 0);
+}
+
+typedef struct {
     uint64_t start, end, timestamp_ns, original_size;
 } GakPcapPacket;
 
