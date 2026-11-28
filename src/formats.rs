@@ -4163,10 +4163,28 @@ pub struct PcapNgPacket {
     pub interface_id: u32,
     pub section_index: u64,
     pub timestamp_ticks: Option<u64>,
+    pub timestamp_resolution: u8,
+    pub timestamp_offset_seconds: i64,
+}
+
+pub fn pcapng_timestamp_ns(packet: &PcapNgPacket) -> Result<u64, String> {
+    let ticks = packet.timestamp_ticks.ok_or("PCAPNG packet has no timestamp")? as u128;
+    let resolution = packet.timestamp_resolution;
+    let nanos = if resolution & 0x80 != 0 {
+        (ticks * 1_000_000_000) >> (resolution & 0x7f)
+    } else if resolution <= 9 {
+        ticks * 10_u128.pow((9 - resolution) as u32)
+    } else if resolution - 9 > 38 {
+        0
+    } else {
+        ticks / 10_u128.pow((resolution - 9) as u32)
+    };
+    let adjusted = nanos as i128 + packet.timestamp_offset_seconds as i128 * 1_000_000_000;
+    u64::try_from(adjusted).map_err(|_| "PCAPNG timestamp outside u64 nanoseconds".into())
 }
 
 pub fn pcapng_packets(bytes: &[u8]) -> Result<Vec<PcapNgPacket>, String> {
-    struct Interface { link_type: u16, snaplen: u32 }
+    struct Interface { link_type: u16, snaplen: u32, resolution: u8, offset_seconds: i64 }
     let mut packets = Vec::new();
     let mut interfaces: Vec<Interface> = Vec::new();
     let mut cursor = 0_usize;
@@ -4219,7 +4237,39 @@ pub fn pcapng_packets(bytes: &[u8]) -> Result<Vec<PcapNgPacket>, String> {
             1 => {
                 if length < 20 { return Err("truncated PCAPNG interface block".into()); }
                 if interfaces.len() >= 1024 { return Err("PCAPNG exceeds 1024 interfaces per section".into()); }
-                interfaces.push(Interface { link_type: read16(cursor + 8), snaplen: read32(cursor + 12) });
+                let mut resolution = 6_u8;
+                let mut offset_seconds = 0_i64;
+                let mut seen_resolution = false;
+                let mut seen_offset = false;
+                let mut option = cursor + 16;
+                let limit = end - 4;
+                while option < limit {
+                    if limit - option < 4 { return Err("truncated PCAPNG interface option".into()); }
+                    let kind = read16(option);
+                    let size = read16(option + 2) as usize;
+                    option += 4;
+                    let padded = (size + 3) & !3;
+                    if padded > limit - option { return Err("PCAPNG interface option exceeds block".into()); }
+                    if kind == 0 {
+                        if size != 0 || option != limit { return Err("invalid PCAPNG end option".into()); }
+                        break;
+                    }
+                    if kind == 9 {
+                        if size != 1 || seen_resolution { return Err("invalid PCAPNG timestamp resolution option".into()); }
+                        resolution = bytes[option];
+                        seen_resolution = true;
+                    } else if kind == 14 {
+                        if size != 8 || seen_offset { return Err("invalid PCAPNG timestamp offset option".into()); }
+                        let raw: [u8; 8] = bytes[option..option + 8].try_into().unwrap();
+                        offset_seconds = if big { i64::from_be_bytes(raw) } else { i64::from_le_bytes(raw) };
+                        seen_offset = true;
+                    }
+                    option += padded;
+                }
+                interfaces.push(Interface {
+                    link_type: read16(cursor + 8), snaplen: read32(cursor + 12),
+                    resolution, offset_seconds,
+                });
             }
             6 | 3 => {
                 if length < if kind == 6 { 32 } else { 16 } {
@@ -4257,6 +4307,8 @@ pub fn pcapng_packets(bytes: &[u8]) -> Result<Vec<PcapNgPacket>, String> {
                     interface_id,
                     section_index,
                     timestamp_ticks,
+                    timestamp_resolution: interface.resolution,
+                    timestamp_offset_seconds: interface.offset_seconds,
                 });
             }
             _ => {}

@@ -7284,7 +7284,8 @@ impl Runtime {
                 Ok(Value::Int(formats::pcapng_packets(source.bytes())?.len() as i64))
             }
             ("pcapng_link_type_u64" | "pcapng_interface_u64" | "pcapng_section_u64" |
-             "pcapng_timestamp_ticks_u64" | "pcapng_captured_size" | "pcapng_original_size" |
+             "pcapng_timestamp_ticks_u64" | "pcapng_timestamp_ns_u64" |
+             "pcapng_captured_size" | "pcapng_original_size" |
              "pcapng_data", [source, index]) => {
                 let source = source.as_source()?;
                 let index = usize::try_from(index.as_int()?).map_err(|_| "PCAPNG packet index out of range")?;
@@ -7296,6 +7297,7 @@ impl Runtime {
                     "pcapng_section_u64" => Value::UInt(packet.section_index),
                     "pcapng_timestamp_ticks_u64" => Value::UInt(packet.timestamp_ticks
                         .ok_or("PCAPNG packet has no timestamp")?),
+                    "pcapng_timestamp_ns_u64" => Value::UInt(formats::pcapng_timestamp_ns(packet)?),
                     "pcapng_captured_size" => Value::Int((packet.end - packet.start) as i64),
                     "pcapng_original_size" => Value::Int(packet.original_size as i64),
                     _ => {
@@ -9851,6 +9853,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("formats", "pcapng_interface_u64") => (&[Source, Int], UInt),
         ("formats", "pcapng_section_u64") => (&[Source, Int], UInt),
         ("formats", "pcapng_timestamp_ticks_u64") => (&[Source, Int], UInt),
+        ("formats", "pcapng_timestamp_ns_u64") => (&[Source, Int], UInt),
         ("formats", "pcapng_captured_size") => (&[Source, Int], Int),
         ("formats", "pcapng_original_size") => (&[Source, Int], Int),
         ("formats", "pcapng_data") => (&[Source, Int], Source),

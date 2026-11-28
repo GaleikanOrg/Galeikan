@@ -221,6 +221,16 @@ fn pcapng_sections_and_packet_blocks_match_across_engines() {
         put16(&mut interface, link_type, big);
         put16(&mut interface, 0, big);
         put32(&mut interface, 64, big);
+        if big {
+            put16(&mut interface, 9, big);
+            put16(&mut interface, 1, big);
+            interface.extend_from_slice(&[9, 0, 0, 0]);
+            put16(&mut interface, 14, big);
+            put16(&mut interface, 8, big);
+            interface.extend_from_slice(&2_i64.to_be_bytes());
+            put16(&mut interface, 0, big);
+            put16(&mut interface, 0, big);
+        }
         block(&mut capture, 1, &interface, big);
         let mut packet = Vec::new();
         put32(&mut packet, 0, big);
@@ -284,6 +294,40 @@ fn pcapng_sections_and_packet_blocks_match_across_engines() {
             }
         }
     }
+    let ns_script = s.write("pcapng-ns.gak", "requires { file.read }\nimport std.binary\nimport std.cli\nimport std.formats\nlet capture = binary.analyze(cli.arg(0), 4096)\nprint formats.pcapng_timestamp_ns_u64(capture, cli.int(1))\n");
+    let built = s.compile(&ns_script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ns_executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let binary_resolution = s.0.join("binary-resolution.pcapng");
+    let mut binary_bytes = capture.clone();
+    binary_bytes[168] = 0x8a;
+    fs::write(&binary_resolution, binary_bytes).unwrap();
+    let negative_offset = s.0.join("negative-offset.pcapng");
+    let mut negative_bytes = capture.clone();
+    negative_bytes[176..184].copy_from_slice(&(-3_i64).to_be_bytes());
+    fs::write(&negative_offset, negative_bytes).unwrap();
+    for (path, index, expected) in [
+        (&sample, "0", Ok("4294967298000\n")),
+        (&sample, "1", Err("PCAPNG packet has no timestamp")),
+        (&sample, "2", Ok("2000000007\n")),
+        (&binary_resolution, "2", Ok("2006835937\n")),
+        (&negative_offset, "2", Err("PCAPNG timestamp outside u64 nanoseconds")),
+    ] {
+        for engine in ["ast", "vm", "native"] {
+            let output = if engine == "native" {
+                Command::new(&ns_executable).arg("--allow-read").arg(&s.0)
+                    .arg("--").arg(path).arg(index).output().unwrap()
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_galeikan")).arg("run").arg(&ns_script)
+                    .args(["--engine", engine, "--allow-read"]).arg(&s.0)
+                    .arg("--").arg(path).arg(index).output().unwrap()
+            };
+            match expected {
+                Ok(text) => { assert!(output.status.success(), "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr)); assert_eq!(output.stdout, text.as_bytes(), "{index}/{engine}"); }
+                Err(message) => { assert!(!output.status.success(), "{index}/{engine}"); assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{index}/{engine}: {}", String::from_utf8_lossy(&output.stderr)); }
+            }
+        }
+    }
     for (file, bytes, error) in [
         ("short.pcapng", capture[..10].to_vec(), "truncated PCAPNG block header"),
         ("magic.pcapng", { let mut v = capture.clone(); v[8..12].fill(0); v }, "invalid PCAPNG byte-order magic"),
@@ -292,6 +336,7 @@ fn pcapng_sections_and_packet_blocks_match_across_engines() {
         ("version.pcapng", { let mut v = capture.clone(); v[12..14].copy_from_slice(&2_u16.to_le_bytes()); v }, "unsupported PCAPNG version"),
         ("interface.pcapng", { let mut v = capture.clone(); v[56..60].copy_from_slice(&1_u32.to_le_bytes()); v }, "PCAPNG packet references unknown interface"),
         ("simple.pcapng", { let mut v = capture.clone(); v[92..96].copy_from_slice(&5_u32.to_le_bytes()); v }, "PCAPNG packet extends beyond block"),
+        ("resolution.pcapng", { let mut v = capture.clone(); v[166..168].copy_from_slice(&2_u16.to_be_bytes()); v }, "invalid PCAPNG timestamp resolution option"),
     ] {
         let invalid = s.0.join(file);
         fs::write(&invalid, bytes).unwrap();

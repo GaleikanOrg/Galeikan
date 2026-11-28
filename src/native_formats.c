@@ -6373,11 +6373,15 @@ void *gak_native_formats_pcap_data(const void *source, int64_t index) {
 typedef struct {
     uint16_t link_type;
     uint32_t snaplen;
+    uint8_t resolution;
+    int64_t offset_seconds;
 } GakPcapngInterface;
 
 typedef struct {
     uint64_t start, end, original_size, link_type, interface_id, section_index;
     uint64_t timestamp_ticks;
+    uint8_t resolution;
+    int64_t offset_seconds;
     int has_timestamp;
 } GakPcapngPacket;
 
@@ -6432,9 +6436,43 @@ static int gak_pcapng_scan(const void *source_pointer, int64_t selected,
             if (interface_count >= 1024) {
                 gak_format_fail("PCAPNG exceeds 1024 interfaces per section"); return 0;
             }
+            uint8_t resolution = 6;
+            int64_t offset_seconds = 0;
+            int seen_resolution = 0, seen_offset = 0;
+            uint64_t option = cursor + 16, limit = end - 4;
+            while (option < limit) {
+                if (limit - option < 4) { gak_format_fail("truncated PCAPNG interface option"); return 0; }
+                uint16_t option_kind = gak_pcap_u16(bytes + option, big);
+                uint16_t size = gak_pcap_u16(bytes + option + 2, big);
+                option += 4;
+                uint64_t padded = ((uint64_t)size + 3u) & ~3ull;
+                if (padded > limit - option) {
+                    gak_format_fail("PCAPNG interface option exceeds block"); return 0;
+                }
+                if (option_kind == 0) {
+                    if (size || option != limit) { gak_format_fail("invalid PCAPNG end option"); return 0; }
+                    break;
+                }
+                if (option_kind == 9) {
+                    if (size != 1 || seen_resolution) {
+                        gak_format_fail("invalid PCAPNG timestamp resolution option"); return 0;
+                    }
+                    resolution = bytes[option];
+                    seen_resolution = 1;
+                } else if (option_kind == 14) {
+                    if (size != 8 || seen_offset) {
+                        gak_format_fail("invalid PCAPNG timestamp offset option"); return 0;
+                    }
+                    uint64_t raw = ((uint64_t)gak_pcap_u32(bytes + option, big) << 32) |
+                        gak_pcap_u32(bytes + option + 4, big);
+                    memcpy(&offset_seconds, &raw, 8);
+                    seen_offset = 1;
+                }
+                option += padded;
+            }
             interfaces[interface_count++] = (GakPcapngInterface){
                 gak_pcap_u16(bytes + cursor + 8, big),
-                gak_pcap_u32(bytes + cursor + 12, big)};
+                gak_pcap_u32(bytes + cursor + 12, big), resolution, offset_seconds};
         } else if (kind == 6 || kind == 3) {
             if (block_length < (kind == 6 ? 32u : 16u)) {
                 gak_format_fail("truncated PCAPNG packet block"); return 0;
@@ -6462,7 +6500,8 @@ static int gak_pcapng_scan(const void *source_pointer, int64_t selected,
                     ((uint64_t)gak_pcap_u32(bytes + cursor + 12, big) << 32) |
                     gak_pcap_u32(bytes + cursor + 16, big) : 0;
                 *packet = (GakPcapngPacket){start, start + captured, original,
-                    interface.link_type, interface_id, section_index, ticks, kind == 6};
+                    interface.link_type, interface_id, section_index, ticks,
+                    interface.resolution, interface.offset_seconds, kind == 6};
             }
             packet_count++;
         }
@@ -6497,7 +6536,30 @@ uint64_t gak_native_formats_pcapng_number(const void *source, int64_t index, uin
             if (!packet.has_timestamp) { gak_format_fail("PCAPNG packet has no timestamp"); return 0; }
             return packet.timestamp_ticks;
         case 4: return packet.end - packet.start;
-        default: return packet.original_size;
+        case 5: return packet.original_size;
+        default: {
+            if (!packet.has_timestamp) { gak_format_fail("PCAPNG packet has no timestamp"); return 0; }
+            unsigned __int128 ticks = packet.timestamp_ticks;
+            unsigned __int128 nanos;
+            uint8_t resolution = packet.resolution;
+            if (resolution & 0x80) {
+                nanos = (ticks * 1000000000u) >> (resolution & 0x7f);
+            } else if (resolution <= 9) {
+                nanos = ticks;
+                for (uint8_t exponent = resolution; exponent < 9; exponent++) nanos *= 10u;
+            } else if (resolution - 9 > 38) {
+                nanos = 0;
+            } else {
+                unsigned __int128 divisor = 1;
+                for (uint8_t exponent = 9; exponent < resolution; exponent++) divisor *= 10u;
+                nanos = ticks / divisor;
+            }
+            __int128 adjusted = (__int128)nanos + (__int128)packet.offset_seconds * 1000000000;
+            if (adjusted < 0 || (unsigned __int128)adjusted > UINT64_MAX) {
+                gak_format_fail("PCAPNG timestamp outside u64 nanoseconds"); return 0;
+            }
+            return (uint64_t)adjusted;
+        }
     }
 }
 
