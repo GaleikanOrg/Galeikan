@@ -6,6 +6,9 @@ requires { file.read }
 import std.binary
 import std.cli
 import std.formats
+import std.result
+
+fn next_prev_inuse(source: Source, offset: i64, bits: i64) -> Result<bool> = formats.glibc_chunk_next_prev_inuse(source, offset, bits)
 
 fn chunk_bitness() -> i64 {
     if cli.count() > 2 {
@@ -24,4 +27,14 @@ for offset in offsets {
     print size
     print formats.glibc_chunk_flags_u64(source, offset, bitness)
     print formats.glibc_chunk_prev_size_u64(source, offset, bitness)
+    let boundary: Result<bool> = next_prev_inuse(source, offset, bitness)
+    if result.is_error(boundary) {
+        print "next boundary tag unavailable"
+    } else {
+        if formats.glibc_chunk_next_prev_inuse(source, offset, bitness) {
+            print "next PREV_INUSE set; allocation unconfirmed"
+        } else {
+            print "next PREV_INUSE clear; free boundary tag"
+        }
+    }
 }
