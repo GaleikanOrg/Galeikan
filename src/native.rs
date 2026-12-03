@@ -542,6 +542,7 @@ enum Scalar {
     Bool,
     Str,
     Bytes,
+    PythonDynamic,
     Source,
     HttpResponse,
     Instruction,
@@ -2255,8 +2256,15 @@ impl Codegen {
         .unwrap();
         for arg in args {
             let kind = self.expr(arg, scope)?;
-            let arg_tag = Self::python_kind(kind)?;
-            writeln!(self.code, "    mov {}, rax", self.arg2()).unwrap();
+            if kind == Scalar::PythonDynamic {
+                self.code.push_str("    mov r10, rax\n");
+                writeln!(self.code, "    mov {}, QWORD PTR [r10+8]", self.arg2()).unwrap();
+                writeln!(self.code, "    mov {}, QWORD PTR [r10]", self.arg1()).unwrap();
+            } else {
+                let arg_tag = Self::python_kind(kind)?;
+                writeln!(self.code, "    mov {}, rax", self.arg2()).unwrap();
+                writeln!(self.code, "    mov {}, {arg_tag}", self.arg1()).unwrap();
+            }
             writeln!(
                 self.code,
                 "    mov {}, QWORD PTR [rbp-{}]",
@@ -2264,7 +2272,6 @@ impl Codegen {
                 request_slot * 8
             )
             .unwrap();
-            writeln!(self.code, "    mov {}, {arg_tag}", self.arg1()).unwrap();
             self.code.push_str("    call gak_python_request_arg\n");
             self.python_check();
         }
@@ -2293,23 +2300,33 @@ impl Codegen {
             match &expr.kind {
                 ExprKind::Call(name, args) => {
                     if let Some(import) = self.python_import(name) {
+                        let request = if expected == Scalar::PythonDynamic {
+                            PythonRequestKind::CallDynamic
+                        } else {
+                            PythonRequestKind::Call
+                        };
                         return self.python_call(
                             &import,
                             args,
                             scope,
                             expected,
-                            PythonRequestKind::Call,
+                            request,
                         );
                     }
                 }
                 ExprKind::Var(name) => {
                     if let Some(import) = self.python_import(name) {
+                        let request = if expected == Scalar::PythonDynamic {
+                            PythonRequestKind::GetDynamic
+                        } else {
+                            PythonRequestKind::Get
+                        };
                         return self.python_call(
                             &import,
                             &[],
                             scope,
                             expected,
-                            PythonRequestKind::Get,
+                            request,
                         );
                     }
                 }
@@ -3096,6 +3113,7 @@ impl Codegen {
                 );
             }
             Scalar::Bytes => self.print_bytes(depth + 1)?,
+            Scalar::PythonDynamic => self.print_python_dynamic()?,
             Scalar::Source => self.print_source(depth + 1)?,
             Scalar::HttpResponse => self.print_http_response(depth + 1)?,
             Scalar::Instruction => {
@@ -10035,6 +10053,15 @@ impl Codegen {
                 Ok(Scalar::Bytes)
             }
             ExprKind::Var(name) => {
+                if let Some(import) = self.python_import(name) {
+                    return self.python_call(
+                        &import,
+                        &[],
+                        scope,
+                        Scalar::PythonDynamic,
+                        PythonRequestKind::GetDynamic,
+                    );
+                }
                 let (binding, fields) = if let Some((alias, key)) = name.split_once('.') {
                     if let Some(NativeImport::Local(module)) = self
                         .module_imports
@@ -10195,7 +10222,19 @@ impl Codegen {
                 writeln!(self.code, "{end}:").unwrap();
                 Ok(kind)
             }
-            ExprKind::Call(name, args) => self.function_call(name, args, scope),
+            ExprKind::Call(name, args) => {
+                if let Some(import) = self.python_import(name) {
+                    self.python_call(
+                        &import,
+                        args,
+                        scope,
+                        Scalar::PythonDynamic,
+                        PythonRequestKind::CallDynamic,
+                    )
+                } else {
+                    self.function_call(name, args, scope)
+                }
+            }
             ExprKind::MethodCall(receiver, method, args) => {
                 self.method_call(receiver, method, args, scope)
             }

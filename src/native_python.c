@@ -64,7 +64,7 @@ typedef struct {
 uint8_t *gak_python_error;
 static int gak_py_started;
 static size_t gak_py_allocated;
-/* Native code reads the result immediately before issuing another Python call. */
+/* Typed calls read this immediately; dynamically typed bindings retain a snapshot. */
 static GakPythonResult gak_py_result;
 
 static uint8_t *gak_py_box(const char *data, size_t size) {
@@ -643,6 +643,7 @@ static uint64_t *gak_py_decode_list(const uint8_t *bytes, size_t size, uint64_t 
 }
 
 static GakPythonResult *gak_py_decode(char *response, size_t size, uint64_t expected) {
+    int dynamic = expected == 12;
     char *newline = memchr(response, '\n', size);
     if (!newline || newline != response + size - 1) {
         gak_py_fail("invalid Python worker response");
@@ -736,6 +737,20 @@ static GakPythonResult *gak_py_decode(char *response, size_t size, uint64_t expe
     }
     gak_py_result.kind = expected;
     free(bytes);
+    if (dynamic) {
+        if (gak_py_allocated > GAK_PY_MEMORY_LIMIT - sizeof(GakPythonResult)) {
+            gak_py_fail("native Python result memory exceeds 64 MiB");
+            return NULL;
+        }
+        GakPythonResult *snapshot = malloc(sizeof(GakPythonResult));
+        if (!snapshot) {
+            gak_py_fail("native allocation failed");
+            return NULL;
+        }
+        gak_py_allocated += sizeof(GakPythonResult);
+        *snapshot = gak_py_result;
+        return snapshot;
+    }
     return &gak_py_result;
 }
 

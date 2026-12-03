@@ -3431,6 +3431,47 @@ fn native_python_direct_print_infers_supported_result_types() {
 }
 
 #[test]
+fn native_python_untyped_bindings_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "count = 7\nname = 'Galeikan'\ndef labels():\n    return ['one', 'two']\ndef echo(value):\n    return value\n",
+    );
+    let script = s.write(
+        "bindings.gak",
+        "requires { python.exec }\nimport py.helper\nlet first = helper.count\nvar second = helper.name\nlet entries = helper.labels()\nprint first\nprint second\nprint entries\nprint helper.echo(first)\nprint helper.echo(entries)\nsecond = helper.name\nprint second\n",
+    );
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let mut expected = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(previous) = &expected {
+            assert_eq!(&output.stdout, previous, "{engine}");
+        }
+        expected = Some(output.stdout);
+    }
+    assert_eq!(expected.as_deref(), Some(&b"7\nGaleikan\n[one, two]\n7\n[one, two]\nGaleikan\n"[..]));
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected.unwrap());
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;
