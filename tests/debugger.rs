@@ -43,6 +43,14 @@ fn debug_cli_single_steps_a_child_and_enforces_limit() {
     assert!(String::from_utf8_lossy(&invalid.stderr)
         .contains("debug step limit must be between 1 and 10000"));
 
+    let invalid_memory = Command::new(galeikan)
+        .args(["debug", "/bin/true", "--memory", "0x1000:257"])
+        .output()
+        .unwrap();
+    assert!(!invalid_memory.status.success());
+    assert!(String::from_utf8_lossy(&invalid_memory.stderr)
+        .contains("debug memory range must have 1 to 256 bytes"));
+
     let at_entry = Command::new(galeikan)
         .args(["debug", "/bin/true", "--at-entry", "--max-steps", "4"])
         .output()
@@ -64,7 +72,9 @@ fn debug_cli_single_steps_a_child_and_enforces_limit() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn debug_cli_reports_natural_target_exit() {
-    if Command::new("cc").arg("--version").output().is_err() {
+    if Command::new("cc").arg("--version").output().is_err()
+        || Command::new("nm").arg("--version").output().is_err()
+    {
         return;
     }
     let dir = std::env::temp_dir().join(format!(
@@ -80,7 +90,7 @@ fn debug_cli_reports_natural_target_exit() {
     let executable = dir.join("exit");
     std::fs::write(
         &source,
-        ".global _start\n_start:\n    mov $60, %rax\n    xor %rdi, %rdi\n    syscall\n",
+        ".global _start\n_start:\n    movb $0x41, probe(%rip)\n    movb $0x42, probe+1(%rip)\n    mov $60, %rax\n    xor %rdi, %rdi\n    syscall\n.bss\n.global probe\nprobe: .zero 4\n",
     )
     .unwrap();
     let built = Command::new("cc")
@@ -94,6 +104,19 @@ fn debug_cli_reports_natural_target_exit() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
+    let symbols = Command::new("nm").arg(&executable).output().unwrap();
+    assert!(symbols.status.success());
+    let probe = String::from_utf8(symbols.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = fields.next()?;
+            let kind = fields.next()?;
+            let name = fields.next()?;
+            (kind == "B" && name == "probe").then(|| u64::from_str_radix(address, 16).unwrap())
+        })
+        .unwrap();
     let traced = Command::new(env!("CARGO_BIN_EXE_galeikan"))
         .arg("debug")
         .arg(&executable)
@@ -103,7 +126,9 @@ fn debug_cli_reports_natural_target_exit() {
     let at_entry = Command::new(env!("CARGO_BIN_EXE_galeikan"))
         .arg("debug")
         .arg(&executable)
-        .args(["--at-entry", "--registers", "--max-steps", "16"])
+        .args(["--at-entry", "--registers", "--memory"])
+        .arg(format!("0x{probe:x}:4"))
+        .args(["--max-steps", "16"])
         .output()
         .unwrap();
     let _ = std::fs::remove_file(&executable);
@@ -132,6 +157,18 @@ fn debug_cli_reports_natural_target_exit() {
         "{at_entry_output}"
     );
     assert!(at_entry_output.contains("RFLAGS="), "{at_entry_output}");
+    assert!(
+        at_entry_output.contains(&format!("MEM[{probe:016x}]: 00000000")),
+        "{at_entry_output}"
+    );
+    assert!(
+        at_entry_output.contains(&format!("MEM[{probe:016x}]: 41000000")),
+        "{at_entry_output}"
+    );
+    assert!(
+        at_entry_output.contains(&format!("MEM[{probe:016x}]: 41420000")),
+        "{at_entry_output}"
+    );
     assert!(
         at_entry_output.ends_with("target exited with status 0\n"),
         "{at_entry_output}"

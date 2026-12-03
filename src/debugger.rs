@@ -7,6 +7,7 @@ pub struct TraceStep {
     pub bytes: Vec<u8>,
     pub instruction: String,
     pub registers: Option<TraceRegisters>,
+    pub memory: Option<Result<Vec<u8>, String>>,
 }
 
 pub struct TraceRegisters {
@@ -31,6 +32,7 @@ pub struct TraceRegisters {
 pub struct TraceReport {
     pub target_pid: u32,
     pub entry_ip: Option<u64>,
+    pub memory_address: Option<u64>,
     pub steps: Vec<TraceStep>,
     pub stop_reason: String,
 }
@@ -41,11 +43,17 @@ pub fn trace(
     max_steps: usize,
     at_entry: bool,
     show_registers: bool,
+    memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
     if !(1..=10_000).contains(&max_steps) {
         return Err("debug step limit must be between 1 and 10000".into());
     }
-    trace_platform(path, args, max_steps, at_entry, show_registers)
+    if let Some((address, length)) = memory {
+        if !(1..=256).contains(&length) || address.checked_add(length as u64).is_none() {
+            return Err("debug memory range must have 1 to 256 bytes and a valid address".into());
+        }
+    }
+    trace_platform(path, args, max_steps, at_entry, show_registers, memory)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -55,6 +63,7 @@ fn trace_platform(
     max_steps: usize,
     at_entry: bool,
     show_registers: bool,
+    memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
     use std::io::{self, Read};
     use std::os::unix::process::CommandExt;
@@ -222,6 +231,7 @@ fn trace_platform(
                 return Ok(TraceReport {
                     target_pid: pid as u32,
                     entry_ip: Some(entry),
+                    memory_address: memory.map(|(address, _)| address),
                     steps: Vec::new(),
                     stop_reason: if libc::WIFEXITED(status) {
                         format!(
@@ -311,6 +321,9 @@ fn trace_platform(
                 r15: regs.r15,
                 rflags: regs.eflags,
             }),
+            memory: memory.map(|(address, length)| {
+                crate::process::snapshot(pid as u32, address as usize, length)
+            }),
         });
 
         // SAFETY: target is ptrace-stopped; single-step resumes exactly one thread.
@@ -326,6 +339,7 @@ fn trace_platform(
             return Ok(TraceReport {
                 target_pid: pid as u32,
                 entry_ip,
+                memory_address: memory.map(|(address, _)| address),
                 steps,
                 stop_reason: format!("target exited with status {}", libc::WEXITSTATUS(status)),
             });
@@ -335,6 +349,7 @@ fn trace_platform(
             return Ok(TraceReport {
                 target_pid: pid as u32,
                 entry_ip,
+                memory_address: memory.map(|(address, _)| address),
                 steps,
                 stop_reason: format!("target terminated by signal {}", libc::WTERMSIG(status)),
             });
@@ -349,6 +364,7 @@ fn trace_platform(
     Ok(TraceReport {
         target_pid: pid as u32,
         entry_ip,
+        memory_address: memory.map(|(address, _)| address),
         steps,
         stop_reason: "step limit reached; target terminated".into(),
     })
@@ -361,6 +377,7 @@ fn trace_platform(
     _max_steps: usize,
     _at_entry: bool,
     _show_registers: bool,
+    _memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
     Err("live single-step debugging is available only on Linux x86-64".into())
 }
