@@ -39,7 +39,7 @@ fn usage() -> &'static str {
         "  call <file> <name>    Call a function with one JSON request on stdin\n",
         "  serve <file>          Exchange JSON-line function calls on stdin/stdout\n",
         "  verify-case <file>   Verify a saved research case\n",
-        "  debug <executable>    Single-step a Linux x86-64 target (--at-entry, --max-steps N)\n",
+        "  debug <executable>    Single-step a Linux x86-64 target (--at-entry, --registers, --max-steps N)\n",
         "\n",
         "Run options\n",
         "  --engine ast|vm               Select interpreter (default: ast for source)\n",
@@ -123,6 +123,7 @@ fn main() {
         }
         let mut max_steps = 256;
         let mut at_entry = false;
+        let mut show_registers = false;
         let mut target_args = Vec::new();
         let mut index = 2;
         while index < args.len() {
@@ -132,6 +133,11 @@ fn main() {
             }
             if args[index] == "--at-entry" && !at_entry {
                 at_entry = true;
+                index += 1;
+                continue;
+            }
+            if args[index] == "--registers" && !show_registers {
+                show_registers = true;
                 index += 1;
                 continue;
             }
@@ -149,7 +155,7 @@ fn main() {
             eprintln!("unknown debug option: {}", args[index]);
             std::process::exit(2);
         }
-        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps, at_entry) {
+        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps, at_entry, show_registers) {
             Ok(report) => {
                 println!("Target PID: {}", report.target_pid);
                 if let Some(entry) = report.entry_ip {
@@ -159,6 +165,12 @@ fn main() {
                 for step in report.steps {
                     println!("{:>4}  {:016x}  {:016x}  {:<32} {}", step.index, step.ip,
                         step.sp, bytes::hex_bytes(&step.bytes), step.instruction);
+                    if let Some(regs) = step.registers {
+                        println!("      RAX={:016x} RBX={:016x} RCX={:016x} RDX={:016x}", regs.rax, regs.rbx, regs.rcx, regs.rdx);
+                        println!("      RSI={:016x} RDI={:016x} RBP={:016x} RFLAGS={:016x}", regs.rsi, regs.rdi, regs.rbp, regs.rflags);
+                        println!("      R8 ={:016x} R9 ={:016x} R10={:016x} R11={:016x}", regs.r8, regs.r9, regs.r10, regs.r11);
+                        println!("      R12={:016x} R13={:016x} R14={:016x} R15={:016x}", regs.r12, regs.r13, regs.r14, regs.r15);
+                    }
                 }
                 println!("{}", report.stop_reason);
             }

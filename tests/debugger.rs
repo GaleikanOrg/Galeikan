@@ -103,7 +103,7 @@ fn debug_cli_reports_natural_target_exit() {
     let at_entry = Command::new(env!("CARGO_BIN_EXE_galeikan"))
         .arg("debug")
         .arg(&executable)
-        .args(["--at-entry", "--max-steps", "16"])
+        .args(["--at-entry", "--registers", "--max-steps", "16"])
         .output()
         .unwrap();
     let _ = std::fs::remove_file(&executable);
@@ -127,6 +127,11 @@ fn debug_cli_reports_natural_target_exit() {
     );
     let at_entry_output = String::from_utf8(at_entry.stdout).unwrap();
     assert!(at_entry_output.contains("Entry RIP: "), "{at_entry_output}");
+    assert!(
+        at_entry_output.contains("RAX=000000000000003c"),
+        "{at_entry_output}"
+    );
+    assert!(at_entry_output.contains("RFLAGS="), "{at_entry_output}");
     assert!(
         at_entry_output.ends_with("target exited with status 0\n"),
         "{at_entry_output}"

@@ -27,7 +27,7 @@ Functions are written below without the `std.` prefix for readability: `binary.d
 | `galeikan serve <source\|bundle>` | Keep a JSON-lines function-call session alive for clients such as the Python bridge. |
 | `galeikan lock <project-dir>` | Resolve project-local packages and write their lock data. |
 | `galeikan verify-case <case.json>` | Check a recorded case's hashes and lineage without rerunning its source. |
-| `galeikan debug <executable> [--at-entry] --max-steps <n> [-- args...]` | Development tree: launch and single-step an x86-64 Linux target with bounded iced-x86 trace output; optionally start at its executable entry. See the [live debugger preview](live-debugger.md). |
+| `galeikan debug <executable> [--at-entry] [--registers] --max-steps <n> [-- args...]` | Development tree: launch and single-step an x86-64 Linux target with bounded iced-x86 trace output; optionally start at its executable entry and show register values at each stop. See the [live debugger preview](live-debugger.md). |
 | `galeikan --help`, `--version` | Show command usage or the core package version. |
 
 `run`, `exec`, `call`, and `serve` accept applicable permission flags. `run` and `exec` can write a case with `--case <output.json>`. Native executables can run programs declaring `case.write`, but currently reject `--case` because native case archive export is not implemented. Arguments after `--` are passed to the Galeikan program and read with `std.cli`. The compiler's generated file uses `.exe` on Windows and `.native` on Linux. The CLI package version is currently `0.1.0`. Distribution builds have their own preview label.

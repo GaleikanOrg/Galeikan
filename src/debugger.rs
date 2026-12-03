@@ -6,6 +6,26 @@ pub struct TraceStep {
     pub sp: u64,
     pub bytes: Vec<u8>,
     pub instruction: String,
+    pub registers: Option<TraceRegisters>,
+}
+
+pub struct TraceRegisters {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rflags: u64,
 }
 
 pub struct TraceReport {
@@ -20,11 +40,12 @@ pub fn trace(
     args: &[String],
     max_steps: usize,
     at_entry: bool,
+    show_registers: bool,
 ) -> Result<TraceReport, String> {
     if !(1..=10_000).contains(&max_steps) {
         return Err("debug step limit must be between 1 and 10000".into());
     }
-    trace_platform(path, args, max_steps, at_entry)
+    trace_platform(path, args, max_steps, at_entry, show_registers)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -33,6 +54,7 @@ fn trace_platform(
     args: &[String],
     max_steps: usize,
     at_entry: bool,
+    show_registers: bool,
 ) -> Result<TraceReport, String> {
     use std::io::{self, Read};
     use std::os::unix::process::CommandExt;
@@ -271,6 +293,24 @@ fn trace_platform(
             sp: regs.rsp,
             bytes,
             instruction,
+            registers: show_registers.then_some(TraceRegisters {
+                rax: regs.rax,
+                rbx: regs.rbx,
+                rcx: regs.rcx,
+                rdx: regs.rdx,
+                rsi: regs.rsi,
+                rdi: regs.rdi,
+                rbp: regs.rbp,
+                r8: regs.r8,
+                r9: regs.r9,
+                r10: regs.r10,
+                r11: regs.r11,
+                r12: regs.r12,
+                r13: regs.r13,
+                r14: regs.r14,
+                r15: regs.r15,
+                rflags: regs.eflags,
+            }),
         });
 
         // SAFETY: target is ptrace-stopped; single-step resumes exactly one thread.
@@ -320,6 +360,7 @@ fn trace_platform(
     _args: &[String],
     _max_steps: usize,
     _at_entry: bool,
+    _show_registers: bool,
 ) -> Result<TraceReport, String> {
     Err("live single-step debugging is available only on Linux x86-64".into())
 }
