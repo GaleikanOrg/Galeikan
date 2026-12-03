@@ -10,6 +10,39 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn standalone_language_examples_match_ast_vm_and_native() {
+    if !gcc_available() { return; }
+    for (name, source) in [
+        ("hello.gak", include_str!("../examples/hello.gak")),
+        ("logic.gak", include_str!("../examples/logic.gak")),
+        ("integer_boundaries.gak", include_str!("../examples/integer_boundaries.gak")),
+        ("native_scalar.gak", include_str!("../examples/native_scalar.gak")),
+        ("native_range.gak", include_str!("../examples/native_range.gak")),
+        ("decision_chain.gak", include_str!("../examples/decision_chain.gak")),
+        ("conditional_actions.gak", include_str!("../examples/conditional_actions.gak")),
+        ("early_return.gak", include_str!("../examples/early_return.gak")),
+        ("exhaustive_return.gak", include_str!("../examples/exhaustive_return.gak")),
+        ("bytes.gak", include_str!("../examples/bytes.gak")),
+        ("strings.gak", include_str!("../examples/strings.gak")),
+        ("hex_view.gak", include_str!("../examples/hex_view.gak")),
+    ] {
+        let sandbox = Sandbox::new();
+        let script = sandbox.write(name, source);
+        let built = sandbox.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(&executable).output().unwrap();
+        assert!(native.status.success(), "{name}/native: {}", String::from_utf8_lossy(&native.stderr));
+        for engine in ["ast", "vm"] {
+            let interpreted = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run").arg(&script).args(["--engine", engine]).output().unwrap();
+            assert!(interpreted.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&interpreted.stderr));
+            assert_eq!(native.stdout, interpreted.stdout, "{name}/{engine} output differs from native");
+        }
+    }
+}
+
+#[test]
 fn case_effect_file_examples_link_natively() {
     if !gcc_available() { return; }
     for (name, source) in [
@@ -944,17 +977,16 @@ fn native_check_reports_codegen_support_without_writing_an_executable() {
     assert!(output.stdout.is_empty());
     assert!(!script.with_extension(if cfg!(windows) { "gak.exe" } else { "gak.native" }).exists());
 
-    let unsupported = sandbox.write("unsupported.gak", "requires { case.write }\nprint 2\n");
+    let supported = sandbox.write("case-declaration.gak", "requires { case.write }\nprint 2\n");
     let general = Command::new(env!("CARGO_BIN_EXE_galeikan"))
-        .args(["check", unsupported.to_str().unwrap()])
+        .args(["check", supported.to_str().unwrap()])
         .output().unwrap();
     assert!(general.status.success(), "{}", String::from_utf8_lossy(&general.stderr));
     let native = Command::new(env!("CARGO_BIN_EXE_galeikan"))
-        .args(["check", unsupported.to_str().unwrap(), "--native"])
+        .args(["check", supported.to_str().unwrap(), "--native"])
         .output().unwrap();
-    assert!(!native.status.success());
-    assert!(String::from_utf8_lossy(&native.stderr).contains("not supported by the native compiler"));
-    assert!(!unsupported.with_extension(if cfg!(windows) { "gak.exe" } else { "gak.native" }).exists());
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert!(!supported.with_extension(if cfg!(windows) { "gak.exe" } else { "gak.native" }).exists());
 }
 
 #[test]

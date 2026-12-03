@@ -14,6 +14,8 @@ On the current tree, 112 of 113 `.gak`/`.gaks` files under `examples/` pass this
 
 For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 113-file scan should be repeated before claiming complete native example coverage.
 
+The `standalone_language_examples_match_ast_vm_and_native` test runs twelve checked-in examples through all three execution modes and compares their output. The `Core parity` workflow runs the full Rust test suite on Linux and Windows when repository changes are pushed or proposed. This is a regression gate, not proof that every possible Galeikan program is semantically identical across engines.
+
 The PCAP and PCAPNG inventory examples pass native preflight. PCAP packet accessors have matching AST, VM, and native behavior on Windows and Linux for both byte orders and timestamp resolutions. PCAPNG section and packet accessors have the same cross-engine behavior for both byte orders, Enhanced and Simple Packet Blocks, multiple sections, and interface-defined timestamp resolution and offset.
 The DNS inventory passes native preflight. Indexed questions, compressed answer names, raw RDATA views, and malformed-message rejection have matching AST, VM, and native behavior on Windows and Linux.
 The TLS ClientHello example passes native preflight. Record and handshake versions, cipher suites, extensions, SNI, ALPN, and malformed-message rejection have matching AST, VM, and native behavior on Windows and Linux for complete single-record ClientHello messages.
