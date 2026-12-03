@@ -39,7 +39,7 @@ fn usage() -> &'static str {
         "  call <file> <name>    Call a function with one JSON request on stdin\n",
         "  serve <file>          Exchange JSON-line function calls on stdin/stdout\n",
         "  verify-case <file>   Verify a saved research case\n",
-        "  debug <executable>    Single-step a Linux x86-64 target (bounded preview)\n",
+        "  debug <executable>    Single-step a Linux x86-64 target (--at-entry, --max-steps N)\n",
         "\n",
         "Run options\n",
         "  --engine ast|vm               Select interpreter (default: ast for source)\n",
@@ -55,7 +55,7 @@ fn usage() -> &'static str {
         "Examples\n",
         "  galeikan run examples/inspect_script.gaks --allow-read ./samples -- sample.bin\n",
         "  galeikan check examples/inspect_script.gaks --native\n",
-        "  galeikan debug ./sample --max-steps 64 -- arg1\n",
+        "  galeikan debug ./sample --at-entry --max-steps 64 -- arg1\n",
         "\n",
         "Use galeikan --version for the installed version."
     )
@@ -122,12 +122,18 @@ fn main() {
             std::process::exit(2);
         }
         let mut max_steps = 256;
+        let mut at_entry = false;
         let mut target_args = Vec::new();
         let mut index = 2;
         while index < args.len() {
             if args[index] == "--" {
                 target_args.extend_from_slice(&args[index + 1..]);
                 break;
+            }
+            if args[index] == "--at-entry" && !at_entry {
+                at_entry = true;
+                index += 1;
+                continue;
             }
             if args[index] == "--max-steps" && index + 1 < args.len() {
                 max_steps = match args[index + 1].parse::<usize>() {
@@ -143,9 +149,12 @@ fn main() {
             eprintln!("unknown debug option: {}", args[index]);
             std::process::exit(2);
         }
-        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps) {
+        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps, at_entry) {
             Ok(report) => {
                 println!("Target PID: {}", report.target_pid);
+                if let Some(entry) = report.entry_ip {
+                    println!("Entry RIP: {entry:016x}");
+                }
                 println!("STEP  RIP                RSP                BYTES                            INSTRUCTION");
                 for step in report.steps {
                     println!("{:>4}  {:016x}  {:016x}  {:<32} {}", step.index, step.ip,

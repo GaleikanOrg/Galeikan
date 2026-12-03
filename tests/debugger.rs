@@ -42,6 +42,23 @@ fn debug_cli_single_steps_a_child_and_enforces_limit() {
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr)
         .contains("debug step limit must be between 1 and 10000"));
+
+    let at_entry = Command::new(galeikan)
+        .args(["debug", "/bin/true", "--at-entry", "--max-steps", "4"])
+        .output()
+        .unwrap();
+    assert!(
+        at_entry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&at_entry.stderr)
+    );
+    let output = String::from_utf8(at_entry.stdout).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 8, "{output}");
+    let entry = lines[1].strip_prefix("Entry RIP: ").unwrap();
+    let first_ip = lines[3].split_whitespace().nth(1).unwrap();
+    assert_eq!(first_ip, entry, "{output}");
+    assert!(!lines[3].contains("int3"), "{output}");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -83,6 +100,12 @@ fn debug_cli_reports_natural_target_exit() {
         .args(["--max-steps", "16"])
         .output()
         .unwrap();
+    let at_entry = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("debug")
+        .arg(&executable)
+        .args(["--at-entry", "--max-steps", "16"])
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&executable);
     let _ = std::fs::remove_file(&source);
     let _ = std::fs::remove_dir(&dir);
@@ -97,6 +120,17 @@ fn debug_cli_reports_natural_target_exit() {
         "{output}"
     );
     assert!(output.contains("syscall"), "{output}");
+    assert!(
+        at_entry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&at_entry.stderr)
+    );
+    let at_entry_output = String::from_utf8(at_entry.stdout).unwrap();
+    assert!(at_entry_output.contains("Entry RIP: "), "{at_entry_output}");
+    assert!(
+        at_entry_output.ends_with("target exited with status 0\n"),
+        "{at_entry_output}"
+    );
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
