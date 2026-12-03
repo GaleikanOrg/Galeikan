@@ -3438,11 +3438,11 @@ fn native_python_untyped_bindings_match_interpreters() {
     let s = Sandbox::new();
     s.write(
         "helper.py",
-        "count = 7\nname = 'Galeikan'\ndef labels():\n    return ['one', 'two']\ndef echo(value):\n    return value\n",
+        "count = 7\nname = 'Galeikan'\ndef labels():\n    return ['one', 'two']\ndef numbers():\n    return [1, 2]\ndef empty():\n    return []\ndef echo(value):\n    return value\n",
     );
     let script = s.write(
         "bindings.gak",
-        "requires { python.exec }\nimport py.helper\nlet first = helper.count\nvar second = helper.name\nlet entries = helper.labels()\nprint first\nprint second\nprint entries\nprint helper.echo(first)\nprint helper.echo(entries)\nsecond = helper.name\nprint second\n",
+        "requires { python.exec }\nimport py.helper\nlet first = helper.count\nvar second = helper.name\nlet entries = helper.labels()\nvar mutable_entries = helper.labels()\nvar from_empty = helper.empty()\nlet vacant = helper.empty()\nlet typed: i64 = first\nlet names: List<str> = entries\nlet empty_names: List<str> = vacant\nlet sum = first + 2\nlet sum_reversed = 2 + first\nprint first\nprint second\nprint entries\nprint typed + 2\nprint sum\nprint sum_reversed\nprint names[0]\nprint empty_names\nprint helper.echo(first)\nprint helper.echo(entries)\nsecond = helper.name\nprint second\nsecond = \"Again\"\nprint second\nmutable_entries = []\nprint mutable_entries\nfrom_empty = helper.labels()\nprint from_empty\n",
     );
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
     let mut expected = None;
@@ -3459,7 +3459,7 @@ fn native_python_untyped_bindings_match_interpreters() {
         }
         expected = Some(output.stdout);
     }
-    assert_eq!(expected.as_deref(), Some(&b"7\nGaleikan\n[one, two]\n7\n[one, two]\nGaleikan\n"[..]));
+    assert_eq!(expected.as_deref(), Some(&b"7\nGaleikan\n[one, two]\n9\n9\n9\none\n[]\n7\n[one, two]\nGaleikan\nAgain\n[]\n[one, two]\n"[..]));
     let built = s.compile(&script);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
@@ -3469,6 +3469,102 @@ fn native_python_untyped_bindings_match_interpreters() {
         .unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, expected.unwrap());
+
+    let wrong = s.write(
+        "wrong-binding.gak",
+        "requires { python.exec }\nimport py.helper\nlet raw = helper.name\nlet number: i64 = raw\nprint number\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&wrong)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine}");
+    }
+    let built = s.compile(&wrong);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let output = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("Python result does not match the declared Galeikan type"));
+
+    let changed = s.write(
+        "changed-binding.gak",
+        "requires { python.exec }\nimport py.helper\nvar value = helper.name\nvalue = helper.count\nprint value\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&changed)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
+    }
+    let built = s.compile(&changed);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let output = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
+
+    let changed_list = s.write(
+        "changed-list-binding.gak",
+        "requires { python.exec }\nimport py.helper\nvar value = helper.labels()\nvalue = helper.numbers()\nprint value\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&changed_list)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
+    }
+    let built = s.compile(&changed_list);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let output = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
+
+    let changed_static = s.write(
+        "changed-static-binding.gak",
+        "requires { python.exec }\nimport py.helper\nvar value = helper.name\nvalue = 7\nprint value\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run")
+            .arg(&changed_static)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
+    }
+    let built = s.compile(&changed_static);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let output = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changes runtime type"));
 }
 
 #[test]

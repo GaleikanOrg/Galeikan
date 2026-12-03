@@ -2216,6 +2216,21 @@ impl Codegen {
         writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_python_error]\n    jmp gak_python_error_dynamic\n{ready}:").unwrap();
     }
 
+    fn python_unbox(&mut self, expected: Scalar) -> Result<(), String> {
+        let tag = Self::python_kind(expected)?;
+        let ready = self.label();
+        writeln!(self.code, "    cmp QWORD PTR [rax], {tag}\n    je {ready}").unwrap();
+        // Python infers an empty list as List<i64>; an empty list is valid for
+        // every homogeneous Galeikan list type because it contains no elements.
+        if (7..=10).contains(&tag) {
+            let mismatch = self.label();
+            writeln!(self.code, "    cmp QWORD PTR [rax], 6\n    jne {mismatch}\n    mov r10, QWORD PTR [rax+8]\n    cmp QWORD PTR [r10], 0\n    je {ready}\n{mismatch}:").unwrap();
+        }
+        let message = self.literal("Python result does not match the declared Galeikan type")?;
+        writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{ready}:\n    mov rax, QWORD PTR [rax+8]").unwrap();
+        Ok(())
+    }
+
     fn python_call(
         &mut self,
         import: &PythonImport,
@@ -2339,7 +2354,16 @@ impl Codegen {
                 _ => {}
             }
         }
-        self.expr(expr, scope)
+        let actual = self.expr(expr, scope)?;
+        if actual == Scalar::PythonDynamic {
+            if let Some(expected) = expected {
+                if expected != Scalar::PythonDynamic {
+                    self.python_unbox(expected)?;
+                    return Ok(expected);
+                }
+            }
+        }
+        Ok(actual)
     }
 
     fn binding(
@@ -2386,9 +2410,22 @@ impl Codegen {
         if !binding.mutable {
             return Err(format!("cannot assign to immutable binding {name}"));
         }
-        let kind = self.expr_expected(expr, scope, Some(binding.kind))?;
+        let mut kind = self.expr_expected(expr, scope, Some(binding.kind))?;
+        if binding.kind == Scalar::PythonDynamic && kind != Scalar::PythonDynamic {
+            let tag = Self::python_kind(kind)?;
+            writeln!(self.code, "    mov {}, rax\n    mov {}, {tag}\n    call gak_python_box_value", self.arg1(), self.arg0()).unwrap();
+            self.python_check();
+            kind = Scalar::PythonDynamic;
+        }
         if !binding.kind.accepts(kind) {
             return Err(format!("assignment to {name} changes type"));
+        }
+        if binding.kind == Scalar::PythonDynamic {
+            let matched = self.label();
+            let mismatch = self.label();
+            let check_new_empty = self.label();
+            let message = self.literal(&format!("assignment to {name} changes runtime type"))?;
+            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov r10, QWORD PTR [r10]\n    mov r11, QWORD PTR [rax]\n    cmp r10, r11\n    je {matched}\n    cmp r10, 6\n    jb {mismatch}\n    cmp r10, 10\n    ja {mismatch}\n    cmp r11, 6\n    jb {mismatch}\n    cmp r11, 10\n    ja {mismatch}\n    cmp r10, 6\n    jne {check_new_empty}\n    mov rdx, QWORD PTR [rbp-{}]\n    mov rdx, QWORD PTR [rdx+8]\n    cmp QWORD PTR [rdx], 0\n    je {matched}\n{check_new_empty}:\n    cmp r11, 6\n    jne {mismatch}\n    mov rdx, QWORD PTR [rax+8]\n    cmp QWORD PTR [rdx], 0\n    je {matched}\n{mismatch}:\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{matched}:", binding.slot * 8, binding.slot * 8).unwrap();
         }
         writeln!(
             self.code,
@@ -10288,10 +10325,19 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
         expected: Option<Scalar>,
     ) -> Result<Scalar, String> {
-        let left_kind = self.expr_expected(left, scope, expected)?;
+        let mut left_kind = self.expr_expected(left, scope, expected)?;
         let left_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
         let right_kind = self.expr_expected(right, scope, Some(left_kind))?;
+        if left_kind == Scalar::PythonDynamic && right_kind != Scalar::PythonDynamic {
+            let right_slot = self.reserve_slot()?;
+            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", right_slot * 8).unwrap();
+            writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", left_slot * 8).unwrap();
+            self.python_unbox(right_kind)?;
+            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
+            writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", right_slot * 8).unwrap();
+            left_kind = right_kind;
+        }
         writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]", left_slot * 8).unwrap();
         if left_kind != right_kind
             || matches!(left_kind, Scalar::Record(_))

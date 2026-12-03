@@ -94,6 +94,21 @@ static void gak_py_fail(const char *format, ...) {
     }
 }
 
+static GakPythonResult *gak_py_snapshot(const GakPythonResult *result) {
+    if (gak_py_allocated > GAK_PY_MEMORY_LIMIT - sizeof(GakPythonResult)) {
+        gak_py_fail("native Python result memory exceeds 64 MiB");
+        return NULL;
+    }
+    GakPythonResult *snapshot = malloc(sizeof(GakPythonResult));
+    if (!snapshot) {
+        gak_py_fail("native allocation failed");
+        return NULL;
+    }
+    gak_py_allocated += sizeof(GakPythonResult);
+    *snapshot = *result;
+    return snapshot;
+}
+
 static int gak_py_hex(char *target, size_t available, const uint8_t *source, size_t size) {
     static const char digits[] = "0123456789abcdef";
     if (size > available / 2) return -1;
@@ -738,20 +753,19 @@ static GakPythonResult *gak_py_decode(char *response, size_t size, uint64_t expe
     gak_py_result.kind = expected;
     free(bytes);
     if (dynamic) {
-        if (gak_py_allocated > GAK_PY_MEMORY_LIMIT - sizeof(GakPythonResult)) {
-            gak_py_fail("native Python result memory exceeds 64 MiB");
-            return NULL;
-        }
-        GakPythonResult *snapshot = malloc(sizeof(GakPythonResult));
-        if (!snapshot) {
-            gak_py_fail("native allocation failed");
-            return NULL;
-        }
-        gak_py_allocated += sizeof(GakPythonResult);
-        *snapshot = gak_py_result;
-        return snapshot;
+        return gak_py_snapshot(&gak_py_result);
     }
     return &gak_py_result;
+}
+
+void *gak_python_box_value(uint64_t kind, uint64_t value) {
+    gak_python_error = NULL;
+    if (kind < 1 || kind > 10) {
+        gak_py_fail("unsupported Galeikan value for Python binding");
+        return NULL;
+    }
+    GakPythonResult result = {kind, value};
+    return gak_py_snapshot(&result);
 }
 
 void *gak_native_python_call(void *pointer) {
