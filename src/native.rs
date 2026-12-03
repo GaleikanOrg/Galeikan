@@ -2211,6 +2211,18 @@ impl Codegen {
         }
     }
 
+    fn python_binary_op(op: Op) -> Result<u64, String> {
+        match op {
+            Op::Add => Ok(1), Op::Sub => Ok(2), Op::Mul => Ok(3),
+            Op::Div => Ok(4), Op::Rem => Ok(5),
+            Op::BitAnd => Ok(6), Op::BitOr => Ok(7), Op::BitXor => Ok(8),
+            Op::Shl => Ok(9), Op::Shr => Ok(10), Op::Ushr => Ok(11),
+            Op::Eq => Ok(12), Op::Ne => Ok(13),
+            Op::Lt => Ok(14), Op::Le => Ok(15), Op::Gt => Ok(16), Op::Ge => Ok(17),
+            Op::And | Op::Or => Err("logical operators require short-circuit evaluation".into()),
+        }
+    }
+
     fn python_check(&mut self) {
         let ready = self.label();
         writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_python_error]\n    jmp gak_python_error_dynamic\n{ready}:").unwrap();
@@ -10329,6 +10341,12 @@ impl Codegen {
         let left_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
         let right_kind = self.expr_expected(right, scope, Some(left_kind))?;
+        if left_kind == Scalar::PythonDynamic && right_kind == Scalar::PythonDynamic {
+            let operation = Self::python_binary_op(op)?;
+            writeln!(self.code, "    mov {}, rax\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, {operation}\n    call gak_python_dynamic_binary", self.arg1(), self.arg0(), left_slot * 8, self.arg2()).unwrap();
+            self.python_check();
+            return Ok(Scalar::PythonDynamic);
+        }
         if left_kind == Scalar::PythonDynamic && right_kind != Scalar::PythonDynamic {
             let right_slot = self.reserve_slot()?;
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", right_slot * 8).unwrap();

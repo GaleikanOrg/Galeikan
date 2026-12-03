@@ -3568,6 +3568,91 @@ fn native_python_untyped_bindings_match_interpreters() {
 }
 
 #[test]
+fn native_python_dynamic_binary_matches_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def seven():\n    return 7\ndef three():\n    return 3\ndef negative():\n    return -8\ndef huge():\n    return 2**63 + 5\ndef big():\n    return 2**63 + 3\ndef left():\n    return 'Gale'\ndef right():\n    return 'ikan'\ndef raw():\n    return b'\\x00\\xff'\ndef raw_other():\n    return b'\\x00\\xfe'\ndef yes():\n    return True\ndef no():\n    return False\ndef echo(value):\n    return value\n",
+    );
+    let script = s.write(
+        "dynamic-binary.gak",
+        "requires { python.exec }\nimport py.helper\nlet a = helper.seven()\nlet b = helper.three()\nlet negative = helper.negative()\nlet huge = helper.huge()\nlet big = helper.big()\nlet left = helper.left()\nlet right = helper.right()\nlet raw_a = helper.raw()\nlet raw_b = helper.raw()\nlet raw_other = helper.raw_other()\nlet yes = helper.yes()\nlet no = helper.no()\nlet combined = a + b\nprint a + b\nprint a - b\nprint a * b\nprint a / b\nprint a % b\nprint a & b\nprint a | b\nprint a ^ b\nprint a << b\nprint a >> b\nprint a >>> b\nprint a == b\nprint a != b\nprint a < b\nprint a <= b\nprint a > b\nprint a >= b\nprint left + right\nprint left == left\nprint raw_a == raw_b\nprint raw_a != raw_other\nprint yes != no\nprint negative / b\nprint negative % b\nprint negative >> b\nprint negative >>> b\nprint huge - big\nprint huge > big\nprint combined * b\nprint helper.echo(combined)\n",
+    );
+    let mut expected = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(previous) = &expected {
+            assert_eq!(&output.stdout, previous, "{engine}");
+        }
+        expected = Some(output.stdout);
+    }
+    assert_eq!(expected.as_deref(), Some(&b"10\n4\n21\n2\n1\n3\n7\n4\n56\n0\n0\nfalse\ntrue\nfalse\nfalse\ntrue\ntrue\nGaleikan\ntrue\ntrue\ntrue\ntrue\n-2\n-2\n-1\n2305843009213693951\n2\ntrue\n30\n10\n"[..]));
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected.unwrap());
+}
+
+#[test]
+fn native_python_dynamic_binary_errors_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def maximum():\n    return 9223372036854775807\ndef minimum():\n    return -(2**63)\ndef minus_one():\n    return -1\ndef umaximum():\n    return 2**64 - 1\ndef ubig():\n    return 2**63\ndef one():\n    return 1\ndef zero():\n    return 0\ndef far():\n    return 64\ndef text():\n    return 'Galeikan'\n",
+    );
+    for (name, expression, message) in [
+        ("overflow", "maximum + one", "integer overflow"),
+        ("signed-div-overflow", "minimum / minus_one", "integer overflow"),
+        ("unsigned-overflow", "umaximum + ubig", "integer overflow"),
+        ("zero", "maximum / zero", "division by zero"),
+        ("shift", "one << far", "shift count must be in 0..63"),
+        ("mixed", "text + one", "numeric operands must both be i64 or u64"),
+        ("equality", "text == one", "equality needs two values of the same scalar type"),
+    ] {
+        let script = s.write(
+            &format!("dynamic-{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nlet maximum = helper.maximum()\nlet minimum = helper.minimum()\nlet minus_one = helper.minus_one()\nlet umaximum = helper.umaximum()\nlet ubig = helper.ubig()\nlet one = helper.one()\nlet zero = helper.zero()\nlet far = helper.far()\nlet text = helper.text()\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&native.stderr).contains(message), "{name}/native: {}", String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;

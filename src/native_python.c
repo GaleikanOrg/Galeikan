@@ -768,6 +768,159 @@ void *gak_python_box_value(uint64_t kind, uint64_t value) {
     return gak_py_snapshot(&result);
 }
 
+/* Binary operation numbers are emitted explicitly by Codegen::python_binary_op. */
+enum {
+    GAK_PY_ADD = 1, GAK_PY_SUB, GAK_PY_MUL, GAK_PY_DIV, GAK_PY_REM,
+    GAK_PY_BIT_AND, GAK_PY_BIT_OR, GAK_PY_BIT_XOR,
+    GAK_PY_SHL, GAK_PY_SHR, GAK_PY_USHR,
+    GAK_PY_EQ, GAK_PY_NE, GAK_PY_LT, GAK_PY_LE, GAK_PY_GT, GAK_PY_GE
+};
+
+void *gak_python_dynamic_binary(const GakPythonResult *left,
+                                const GakPythonResult *right, uint64_t operation) {
+    gak_python_error = NULL;
+    if (!left || !right) {
+        gak_py_fail("invalid dynamic Python operand");
+        return NULL;
+    }
+    uint64_t kind = left->kind;
+    uint64_t a = left->value;
+    uint64_t b = right->value;
+    GakPythonResult result = {kind, 0};
+    if (operation == GAK_PY_EQ || operation == GAK_PY_NE) {
+        if (kind != right->kind || kind < 1 || kind > 5) {
+            gak_py_fail("equality needs two values of the same scalar type");
+            return NULL;
+        }
+        int equal;
+        if (kind == 4 || kind == 5) {
+            const uint8_t *one = (const uint8_t *)(uintptr_t)a;
+            const uint8_t *two = (const uint8_t *)(uintptr_t)b;
+            if (!one || !two) {
+                gak_py_fail("invalid dynamic Python operand");
+                return NULL;
+            }
+            uint64_t one_size, two_size;
+            memcpy(&one_size, one, 8);
+            memcpy(&two_size, two, 8);
+            equal = one_size == two_size && memcmp(one + 8, two + 8, (size_t)one_size) == 0;
+        } else {
+            equal = a == b;
+        }
+        result.kind = 3;
+        result.value = (uint64_t)(operation == GAK_PY_EQ ? equal : !equal);
+        return gak_py_snapshot(&result);
+    }
+    if (operation == GAK_PY_ADD && kind == 4 && right->kind == 4) {
+        const uint8_t *one = (const uint8_t *)(uintptr_t)a;
+        const uint8_t *two = (const uint8_t *)(uintptr_t)b;
+        if (!one || !two) {
+            gak_py_fail("invalid dynamic Python operand");
+            return NULL;
+        }
+        uint64_t one_size, two_size;
+        memcpy(&one_size, one, 8);
+        memcpy(&two_size, two, 8);
+        if (one_size > GAK_PY_MEMORY_LIMIT - 8 ||
+            two_size > GAK_PY_MEMORY_LIMIT - 8 - one_size) {
+            gak_py_fail("string memory exceeds 64 MiB");
+            return NULL;
+        }
+        size_t bytes = (size_t)(one_size + two_size + 8);
+        if (bytes > GAK_PY_MEMORY_LIMIT - gak_py_allocated) {
+            gak_py_fail("string memory exceeds 64 MiB");
+            return NULL;
+        }
+        uint8_t *joined = malloc(bytes);
+        if (!joined) {
+            gak_py_fail("string allocation failed");
+            return NULL;
+        }
+        uint64_t length = one_size + two_size;
+        memcpy(joined, &length, 8);
+        memcpy(joined + 8, one + 8, (size_t)one_size);
+        memcpy(joined + 8 + one_size, two + 8, (size_t)two_size);
+        gak_py_allocated += bytes;
+        result.value = (uint64_t)(uintptr_t)joined;
+        return gak_py_snapshot(&result);
+    }
+    if (kind != right->kind || (kind != 1 && kind != 2)) {
+        gak_py_fail("numeric operands must both be i64 or u64");
+        return NULL;
+    }
+    if (operation >= GAK_PY_SHL && operation <= GAK_PY_USHR) {
+        if ((kind == 1 && (int64_t)b < 0) || b > 63) {
+            gak_py_fail("shift count must be in 0..63");
+            return NULL;
+        }
+        result.value = operation == GAK_PY_SHL ? a << b :
+            operation == GAK_PY_USHR || kind == 2 ? a >> b :
+            (uint64_t)((int64_t)a >> b);
+        return gak_py_snapshot(&result);
+    }
+    if (operation >= GAK_PY_LT && operation <= GAK_PY_GE) {
+        int comparison = kind == 1 ?
+            ((int64_t)a < (int64_t)b ? -1 : (int64_t)a > (int64_t)b ? 1 : 0) :
+            (a < b ? -1 : a > b ? 1 : 0);
+        result.kind = 3;
+        result.value = (uint64_t)(operation == GAK_PY_LT ? comparison < 0 :
+            operation == GAK_PY_LE ? comparison <= 0 :
+            operation == GAK_PY_GT ? comparison > 0 : comparison >= 0);
+        return gak_py_snapshot(&result);
+    }
+    switch (operation) {
+        case GAK_PY_BIT_AND: result.value = a & b; break;
+        case GAK_PY_BIT_OR: result.value = a | b; break;
+        case GAK_PY_BIT_XOR: result.value = a ^ b; break;
+        case GAK_PY_ADD:
+        case GAK_PY_SUB:
+        case GAK_PY_MUL: {
+            int overflow;
+            if (kind == 1) {
+                int64_t value = 0;
+                overflow = operation == GAK_PY_ADD ?
+                    __builtin_add_overflow((int64_t)a, (int64_t)b, &value) :
+                    operation == GAK_PY_SUB ?
+                    __builtin_sub_overflow((int64_t)a, (int64_t)b, &value) :
+                    __builtin_mul_overflow((int64_t)a, (int64_t)b, &value);
+                result.value = (uint64_t)value;
+            } else {
+                overflow = operation == GAK_PY_ADD ?
+                    __builtin_add_overflow(a, b, &result.value) :
+                    operation == GAK_PY_SUB ?
+                    __builtin_sub_overflow(a, b, &result.value) :
+                    __builtin_mul_overflow(a, b, &result.value);
+            }
+            if (overflow) {
+                gak_py_fail("integer overflow");
+                return NULL;
+            }
+            break;
+        }
+        case GAK_PY_DIV:
+        case GAK_PY_REM:
+            if (b == 0) {
+                gak_py_fail("division by zero");
+                return NULL;
+            }
+            if (kind == 1) {
+                if ((int64_t)a == INT64_MIN && (int64_t)b == -1) {
+                    gak_py_fail("integer overflow");
+                    return NULL;
+                }
+                result.value = (uint64_t)(operation == GAK_PY_DIV ?
+                    (int64_t)a / (int64_t)b : (int64_t)a % (int64_t)b);
+            } else {
+                result.value = operation == GAK_PY_DIV ? a / b : a % b;
+            }
+            break;
+        default:
+            gak_py_fail("invalid dynamic Python operator");
+            return NULL;
+    }
+    return gak_py_snapshot(&result);
+}
+
 void *gak_native_python_call(void *pointer) {
     GakPythonRequest *request = pointer;
     gak_python_error = NULL;
