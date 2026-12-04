@@ -366,3 +366,5 @@ Native programs can print, store, and pass Python call results or module values 
 Native builds also evaluate unary negation, bitwise not, and boolean not on untyped Python results with runtime type checks. Python-provided booleans work in `if` and `while` conditions and short-circuit `and`/`or` expressions; a skipped operand is not called.
 
 An `if` expression may mix a Python-provided result with a compatible Galeikan value. In a native executable, the selected static value is boxed as a dynamic Python-compatible result at the branch boundary; this supports documented scalar and flat-list bridge types.
+
+The same branch conversion applies to `match` results. A `match` subject and its literal patterns still require matching static types; Python-provided values can appear in the result expressions.

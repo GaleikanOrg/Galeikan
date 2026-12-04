@@ -3798,6 +3798,56 @@ fn native_python_dynamic_binary_matches_interpreters() {
 }
 
 #[test]
+fn native_match_merges_python_and_galeikan_branch_values() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def word():\n    return 'λ'\ndef values():\n    return [1, 2]\ndef explode():\n    raise RuntimeError('unselected match arm ran')\n",
+    );
+    let script = s.write(
+        "mixed-match.gak",
+        "requires { python.exec }\nimport py.helper\nprint match 1 { 1 => helper.word(), _ => \"fallback\" }\nprint match 2 { 1 => helper.word(), 2 => \"two\", _ => \"fallback\" }\nprint match 3 { 1 => \"one\", 2 => \"two\", _ => helper.word() }\nprint match 2 { 1 => helper.values(), 2 => [3, 4], _ => [] }\nprint match 0 { 1 => helper.word(), _ => \"fallback\" }\nprint match 2 { 1 => helper.explode(), 2 => \"safe\", _ => \"other\" }\n",
+    );
+    let expected = "λ\ntwo\nλ\n[3, 4]\nfallback\nsafe\n".as_bytes();
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
 fn native_if_expressions_merge_python_and_galeikan_values() {
     if !gcc_available() || !python_available() {
         return;

@@ -10319,7 +10319,7 @@ impl Codegen {
                 let slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
                 let end = self.label();
-                let mut branch_kind: Option<Scalar> = None;
+                let mut branch_ends = Vec::with_capacity(arms.len());
                 for (pattern, value) in arms {
                     let next = self.label();
                     match (subject_kind, pattern) {
@@ -10349,20 +10349,30 @@ impl Codegen {
                         _ => return Err("match pattern has a different scalar type".into()),
                     }
                     let kind = self.expr(value, scope)?;
-                    branch_kind = Some(match branch_kind {
-                        Some(previous) => previous
-                            .merge(kind)
-                            .ok_or("match branches must have the same native type")?,
-                        None => kind,
-                    });
+                    branch_ends.push((self.code.len(), kind));
                     writeln!(self.code, "    jmp {end}\n{next}:").unwrap();
                 }
                 let default_kind = self.expr(default, scope)?;
-                let kind = match branch_kind {
-                    Some(previous) => previous
-                        .merge(default_kind)
-                        .ok_or("match branches must have the same native type")?,
-                    None => default_kind,
+                let kind = if default_kind == Scalar::PythonDynamic
+                    || branch_ends.iter().any(|(_, kind)| *kind == Scalar::PythonDynamic)
+                {
+                    if default_kind != Scalar::PythonDynamic {
+                        self.python_box(default_kind)?;
+                    }
+                    for &(at, branch_kind) in branch_ends.iter().rev() {
+                        if branch_kind != Scalar::PythonDynamic {
+                            let generated = self.code.len();
+                            self.python_box(branch_kind)?;
+                            let boxing = self.code.split_off(generated);
+                            self.code.insert_str(at, &boxing);
+                        }
+                    }
+                    Scalar::PythonDynamic
+                } else {
+                    branch_ends.iter().try_fold(default_kind, |current, (_, branch_kind)| {
+                        current.merge(*branch_kind)
+                            .ok_or("match branches must have the same native type")
+                    })?
                 };
                 writeln!(self.code, "{end}:").unwrap();
                 Ok(kind)
