@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-fn standalone_language_examples_match_ast_vm_and_native() {
+fn standalone_language_examples_match_ast_vm_bundle_and_native() {
     if !gcc_available() { return; }
     for (name, source) in [
         ("hello.gak", include_str!("../examples/hello.gak")),
@@ -25,6 +25,20 @@ fn standalone_language_examples_match_ast_vm_and_native() {
         ("bytes.gak", include_str!("../examples/bytes.gak")),
         ("strings.gak", include_str!("../examples/strings.gak")),
         ("hex_view.gak", include_str!("../examples/hex_view.gak")),
+        ("while_scan.gak", include_str!("../examples/while_scan.gak")),
+        ("result_probe.gak", include_str!("../examples/result_probe.gak")),
+        ("packed_fields.gak", include_str!("../examples/packed_fields.gak")),
+        ("entropy.gak", include_str!("../examples/entropy.gak")),
+        ("disassemble.gak", include_str!("../examples/disassemble.gak")),
+        ("byte_total.gak", include_str!("../examples/byte_total.gak")),
+        ("binary_diff.gak", include_str!("../examples/binary_diff.gak")),
+        ("instruction_effects.gak", include_str!("../examples/instruction_effects.gak")),
+        ("instruction_operands.gak", include_str!("../examples/instruction_operands.gak")),
+        ("ret_gadget_starts.gak", include_str!("../examples/ret_gadget_starts.gak")),
+        ("cfg_predecessors.gak", include_str!("../examples/cfg_predecessors.gak")),
+        ("masked_hunt.gak", include_str!("../examples/masked_hunt.gak")),
+        ("bit_distance.gak", include_str!("../examples/bit_distance.gak")),
+        ("patch.gak", include_str!("../examples/patch.gak")),
     ] {
         let sandbox = Sandbox::new();
         let script = sandbox.write(name, source);
@@ -39,6 +53,78 @@ fn standalone_language_examples_match_ast_vm_and_native() {
             assert!(interpreted.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&interpreted.stderr));
             assert_eq!(native.stdout, interpreted.stdout, "{name}/{engine} output differs from native");
         }
+        let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("build").arg(&script).output().unwrap();
+        assert!(built_bundle.status.success(), "{name}/build: {}", String::from_utf8_lossy(&built_bundle.stderr));
+        let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("exec").arg(script.with_extension("gakb")).output().unwrap();
+        assert!(bundle.status.success(), "{name}/exec: {}", String::from_utf8_lossy(&bundle.stderr));
+        assert_eq!(native.stdout, bundle.stdout, "{name}/bundle output differs from native");
+    }
+}
+
+#[test]
+fn local_module_examples_match_ast_vm_bundle_and_native() {
+    if !gcc_available() {
+        return;
+    }
+    for (entry, helper, entry_source, helper_source) in [
+        (
+            "list_workflow.gak",
+            "list_workflow_helper.gak",
+            include_str!("../examples/list_workflow.gak"),
+            include_str!("../examples/list_workflow_helper.gak"),
+        ),
+        (
+            "native_modules/main.gak",
+            "native_modules/helpers.gak",
+            include_str!("../examples/native_modules/main.gak"),
+            include_str!("../examples/native_modules/helpers.gak"),
+        ),
+        (
+            "module_values/main.gak",
+            "module_values/settings.gak",
+            include_str!("../examples/module_values/main.gak"),
+            include_str!("../examples/module_values/settings.gak"),
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        let script = sandbox.write(entry, entry_source);
+        sandbox.write(helper, helper_source);
+        let mut reference = None;
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{entry}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+            if let Some(expected) = &reference {
+                assert_eq!(&output.stdout, expected, "{entry}/{engine}");
+            } else {
+                reference = Some(output.stdout);
+            }
+        }
+        let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("build")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(built_bundle.status.success(), "{entry}/build: {}", String::from_utf8_lossy(&built_bundle.stderr));
+        let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("exec")
+            .arg(script.with_extension("gakb"))
+            .output()
+            .unwrap();
+        assert!(bundle.status.success(), "{entry}/exec: {}", String::from_utf8_lossy(&bundle.stderr));
+        assert_eq!(bundle.stdout, reference.as_ref().unwrap().as_slice(), "{entry}/bundle");
+        let built_native = sandbox.compile(&script);
+        assert!(built_native.status.success(), "{entry}/compile: {}", String::from_utf8_lossy(&built_native.stderr));
+        let executable = PathBuf::from(String::from_utf8(built_native.stdout).unwrap().trim());
+        let native = Command::new(executable).output().unwrap();
+        assert!(native.status.success(), "{entry}/native: {}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(native.stdout, reference.as_ref().unwrap().as_slice(), "{entry}/native");
     }
 }
 
@@ -3332,7 +3418,7 @@ fn bounded_output(command: &mut Command, timeout: Duration) -> Output {
 }
 
 #[test]
-fn native_python_examples_match_interpreted_output() {
+fn native_python_examples_match_ast_vm_bundle_and_native() {
     if !gcc_available() || !python_available() {
         return;
     }
@@ -3363,6 +3449,20 @@ fn native_python_examples_match_interpreted_output() {
             assert!(output.status.success(), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
             assert_eq!(native.stdout, output.stdout, "{name}/{engine}");
         }
+        let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("build")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(built_bundle.status.success(), "{name}/build: {}", String::from_utf8_lossy(&built_bundle.stderr));
+        let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("exec")
+            .arg(script.with_extension("gakb"))
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(bundle.status.success(), "{name}/exec: {}", String::from_utf8_lossy(&bundle.stderr));
+        assert_eq!(native.stdout, bundle.stdout, "{name}/bundle");
     }
 }
 
