@@ -585,6 +585,7 @@ enum ResultValue {
     Bool,
     Str,
     Bytes,
+    PythonDynamic,
     Source,
     HttpResponse,
     Format,
@@ -625,6 +626,7 @@ impl ResultValue {
             Scalar::Bool => Some(Self::Bool),
             Scalar::Str => Some(Self::Str),
             Scalar::Bytes => Some(Self::Bytes),
+            Scalar::PythonDynamic => Some(Self::PythonDynamic),
             Scalar::Source => Some(Self::Source),
             Scalar::HttpResponse => Some(Self::HttpResponse),
             Scalar::Format => Some(Self::Format),
@@ -666,6 +668,7 @@ impl ResultValue {
             Self::Bool => Scalar::Bool,
             Self::Str => Scalar::Str,
             Self::Bytes => Scalar::Bytes,
+            Self::PythonDynamic => Scalar::PythonDynamic,
             Self::Source => Scalar::Source,
             Self::HttpResponse => Scalar::HttpResponse,
             Self::Format => Scalar::Format,
@@ -2252,6 +2255,14 @@ impl Codegen {
     }
 
     fn python_unbox(&mut self, expected: Scalar) -> Result<(), String> {
+        self.python_unbox_to(expected, "gak_python_error_dynamic")
+    }
+
+    fn python_return_unbox(&mut self, expected: Scalar) -> Result<(), String> {
+        self.python_unbox_to(expected, "gak_python_return_type_uncaught")
+    }
+
+    fn python_unbox_to(&mut self, expected: Scalar, error_target: &str) -> Result<(), String> {
         let tag = Self::python_kind(expected)?;
         let ready = self.label();
         writeln!(self.code, "    cmp QWORD PTR [rax], {tag}\n    je {ready}").unwrap();
@@ -2262,7 +2273,22 @@ impl Codegen {
             writeln!(self.code, "    cmp QWORD PTR [rax], 6\n    jne {mismatch}\n    mov r10, QWORD PTR [rax+8]\n    cmp QWORD PTR [r10], 0\n    je {ready}\n{mismatch}:").unwrap();
         }
         let message = self.literal("Python result does not match the declared Galeikan type")?;
-        writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{ready}:\n    mov rax, QWORD PTR [rax+8]").unwrap();
+        writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp {error_target}\n{ready}:\n    mov rax, QWORD PTR [rax+8]").unwrap();
+        Ok(())
+    }
+
+    fn python_result_unbox(&mut self, expected: ResultValue, return_type: bool) -> Result<(), String> {
+        let slot = self.reserve_slot()?;
+        let done = self.label();
+        let end = self.label();
+        writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {done}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
+        if return_type {
+            self.python_return_unbox(expected.scalar())?;
+        } else {
+            self.python_unbox(expected.scalar())?;
+        }
+        self.code.push_str("    xor edx, edx\n    call gak_alloc_result\n");
+        writeln!(self.code, "    jmp {end}\n{done}:\n    mov rax, QWORD PTR [rbp-{}]\n{end}:", slot * 8).unwrap();
         Ok(())
     }
 
@@ -2390,6 +2416,12 @@ impl Codegen {
             }
         }
         let actual = self.expr(expr, scope)?;
+        if let (Some(Scalar::Result(Some(expected_value))), Scalar::Result(Some(ResultValue::PythonDynamic))) = (expected, actual) {
+            if expected_value != ResultValue::PythonDynamic {
+                self.python_result_unbox(expected_value, false)?;
+                return Ok(Scalar::Result(Some(expected_value)));
+            }
+        }
         if actual == Scalar::PythonDynamic {
             if let Some(expected) = expected {
                 if expected != Scalar::PythonDynamic {
@@ -4180,7 +4212,7 @@ impl Codegen {
                     ));
                 }
                 let expected_scalar = self.return_contexts.last().unwrap().expected_scalar;
-                let kind = self.expr_expected(expr, scope, expected_scalar)?;
+                let kind = self.result_return_expr(expr, scope, expected_scalar)?;
                 let expected = self.return_contexts.last().unwrap().result_type;
                 let kind = self.normalize_result_return(kind, expected)?;
                 let context = self.return_contexts.last_mut().unwrap();
@@ -4547,7 +4579,7 @@ impl Codegen {
                 Ok(Scalar::Result(Some(value)))
             }
             ("fail", [message]) => {
-                if self.expr(message, scope)? != Scalar::Str {
+                if self.expr_expected(message, scope, Some(Scalar::Str))? != Scalar::Str {
                     return Err("result.fail message must be str".into());
                 }
                 self.code
@@ -4580,15 +4612,22 @@ impl Codegen {
                 };
                 let slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
-                let fallback_kind = self.expr(fallback, scope)?;
                 let output = if let Some(inner) = inner {
                     let output = inner.scalar();
-                    if !output.accepts(fallback_kind) {
-                        return Err("result.recover fallback has the wrong type".into());
+                    if output == Scalar::PythonDynamic {
+                        let fallback_kind = self.expr(fallback, scope)?;
+                        if fallback_kind != Scalar::PythonDynamic {
+                            self.python_box(fallback_kind)?;
+                        }
+                    } else {
+                        let fallback_kind = self.expr_expected(fallback, scope, Some(output))?;
+                        if !output.accepts(fallback_kind) {
+                            return Err("result.recover fallback has the wrong type".into());
+                        }
                     }
                     output
                 } else {
-                    fallback_kind
+                    self.expr(fallback, scope)?
                 };
                 let done = self.label();
                 writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    cmp QWORD PTR [r10], 0\n    jne {done}\n    mov rax, QWORD PTR [r10+8]\n{done}:", slot * 8).unwrap();
@@ -9884,7 +9923,7 @@ impl Codegen {
                         base_slot,
                     });
                     let expression_start = self.code.len();
-                    let kind = self.expr_expected(expr, &locals, expected_type)?;
+                    let kind = self.result_return_expr(expr, &locals, expected_type)?;
                     let kind = self.normalize_result_return(kind, result_type)?;
                     self.capture_runtime_errors(expression_start)?;
                     self.return_contexts.pop();
@@ -9913,7 +9952,7 @@ impl Codegen {
                 let fallback_start = self.code.len();
                 let fallback_kind = result
                     .as_ref()
-                    .map(|expr| self.expr_expected(expr, &locals, expected_type))
+                    .map(|expr| self.result_return_expr(expr, &locals, expected_type))
                     .transpose()?;
                 let fallback_kind = fallback_kind
                     .map(|kind| self.normalize_result_return(kind, result_type))
@@ -10000,6 +10039,19 @@ impl Codegen {
         Ok(result)
     }
 
+    fn result_return_expr(
+        &mut self,
+        expr: &Expr,
+        scope: &HashMap<String, Binding>,
+        expected: Option<Scalar>,
+    ) -> Result<Scalar, String> {
+        if matches!(expected, Some(Scalar::Result(_))) {
+            self.expr(expr, scope)
+        } else {
+            self.expr_expected(expr, scope, expected)
+        }
+    }
+
     fn normalize_result_return(
         &mut self,
         actual: Scalar,
@@ -10009,6 +10061,19 @@ impl Codegen {
             return Ok(actual);
         };
         let result = Scalar::Result(inner);
+        if let (Some(expected_value), Scalar::Result(Some(ResultValue::PythonDynamic))) = (inner, actual) {
+            if expected_value != ResultValue::PythonDynamic {
+                self.python_result_unbox(expected_value, true)?;
+                return Ok(result);
+            }
+        }
+        if let (Some(expected_value), Scalar::PythonDynamic) = (inner, actual) {
+            if expected_value != ResultValue::PythonDynamic {
+                self.python_return_unbox(expected_value.scalar())?;
+            }
+            self.code.push_str("    xor edx, edx\n    call gak_alloc_result\n");
+            return Ok(result);
+        }
         if result.accepts(actual) {
             return Ok(result);
         }
@@ -12047,7 +12112,7 @@ gak_cli_utf8_done:
         }
         out.push_str("gak_analyze_error_dynamic:\n    mov edx, 1\n    call gak_alloc_result\n    jmp gak_uncaught_result\n");
         if self.uses_python {
-            out.push_str("gak_python_error_dynamic:\n    mov edx, 1\n    call gak_alloc_result\n    jmp gak_uncaught_result\n");
+            out.push_str("gak_python_return_type_uncaught:\n    jmp gak_python_error_dynamic\ngak_python_error_dynamic:\n    mov edx, 1\n    call gak_alloc_result\n    jmp gak_uncaught_result\n");
         }
         out.push_str("gak_text_limit_dynamic:\n    mov edx, 1\n    call gak_alloc_result\n    jmp gak_uncaught_result\ngak_uncaught_result:\n    mov rax, QWORD PTR [rax+8]\n    mov r11, QWORD PTR [rax]\n    lea rax, [rax+8]\n    mov rbp, QWORD PTR [rip+gak_main_rbp]\n    mov rsp, rbp\n    cmp BYTE PTR [rip+gak_native_call_dispatch_active], 0\n    je gak_uncaught_result_print\n    cmp DWORD PTR [rip+gak_native_call_serve_mode], 0\n    jne gak_native_call_recover\ngak_uncaught_result_print:\n");
         if self.windows {
