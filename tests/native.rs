@@ -3798,6 +3798,110 @@ fn native_python_dynamic_binary_matches_interpreters() {
 }
 
 #[test]
+fn native_lists_accept_dynamic_python_elements() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def seven():\n    return 7\ndef nine():\n    return 9\ndef word():\n    return 'λ'\ndef uint():\n    return 2**63 + 3\ndef flag():\n    return True\ndef raw():\n    return b'\\x00\\xff'\ndef echo(value):\n    return value\n",
+    );
+    let script = s.write(
+        "dynamic-list.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.bytes\nlet first = [helper.seven(), 2]\nlet second = [1, helper.nine()]\nlet third = [helper.seven(), helper.nine()]\nlet words = [helper.word(), \"end\"]\nlet typed: List<i64> = [helper.seven(), 2]\nlet uints: List<u64> = [helper.uint(), 1u64]\nlet flags: List<bool> = [helper.flag(), false]\nlet raw: List<bytes> = [helper.raw(), hex\"41\"]\nprint first\nprint second\nprint third[1]\nprint words\nprint len(first)\nprint helper.echo(second)\nprint typed[0]\nprint uints[0]\nprint flags\nprint bytes.to_hex(raw[0])\nprint bytes.to_hex(raw[1])\n",
+    );
+    let expected = "[7, 2]\n[1, 9]\n9\n[λ, end]\n2\n[1, 9]\n7\n9223372036854775811\n[true, false]\n00ff\n41\n".as_bytes();
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn native_dynamic_python_lists_reject_mixed_and_nested_elements() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def word():\n    return 'λ'\ndef values():\n    return [1, 2]\n",
+    );
+    for (name, expression, expected) in [
+        ("mixed", "[helper.word(), 2]", "list elements must have one type, got str and i64"),
+        ("nested", "[helper.values()]", "nested lists and Result values are not supported as list elements"),
+    ] {
+        let script = s.write(
+            &format!("{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("build")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(bundle.status.success(), "{name}: {}", String::from_utf8_lossy(&bundle.stderr));
+        let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("exec")
+            .arg(script.with_extension("gakb"))
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!executed.status.success(), "{name}/bundle");
+        assert!(String::from_utf8_lossy(&executed.stderr).contains(expected), "{name}/bundle: {}", String::from_utf8_lossy(&executed.stderr));
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&native.stderr).contains(expected), "{name}: {}", String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[test]
 fn native_match_merges_python_and_galeikan_branch_values() {
     if !gcc_available() || !python_available() {
         return;

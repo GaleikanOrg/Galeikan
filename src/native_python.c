@@ -772,6 +772,32 @@ void *gak_python_box_value(uint64_t kind, uint64_t value) {
     return gak_py_snapshot(&result);
 }
 
+void *gak_python_dynamic_list(uint64_t *list) {
+    gak_python_error = NULL;
+    if (!list || list[0] == 0 || list[0] > 100000) {
+        gak_py_fail("invalid dynamic Python list");
+        return NULL;
+    }
+    static const char *names[] = {"", "i64", "u64", "bool", "str", "bytes"};
+    uint64_t kind = 0;
+    for (uint64_t index = 0; index < list[0]; index++) {
+        const GakPythonResult *item = (const GakPythonResult *)(uintptr_t)list[index + 1];
+        if (!item || item->kind < 1 || item->kind > 5) {
+            gak_py_fail("nested lists and Result values are not supported as list elements");
+            return NULL;
+        }
+        if (kind && kind != item->kind) {
+            gak_py_fail("list elements must have one type, got %s and %s",
+                        names[kind], names[item->kind]);
+            return NULL;
+        }
+        kind = item->kind;
+        list[index + 1] = item->value;
+    }
+    GakPythonResult result = {kind + 5, (uint64_t)(uintptr_t)list};
+    return gak_py_snapshot(&result);
+}
+
 void *gak_python_dynamic_length(const GakPythonResult *value) {
     gak_python_error = NULL;
     if (!value) {

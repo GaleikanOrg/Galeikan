@@ -9987,21 +9987,37 @@ impl Codegen {
                 if items.len() > MAX_RANGE_ITEMS as usize {
                     return Err(format!("list exceeds {MAX_RANGE_ITEMS} items"));
                 }
-                let mut element = None;
                 let mut slots = Vec::with_capacity(items.len());
                 for item in items {
                     let kind = self.expr(item, scope)?;
-                    if let Some(previous) = element {
-                        if previous != kind {
-                            return Err("list elements must have one type".into());
-                        }
-                    } else {
-                        Scalar::list_of(kind)?;
-                        element = Some(kind);
-                    }
                     let slot = self.reserve_slot()?;
                     writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
-                    slots.push(slot);
+                    slots.push((slot, kind));
+                }
+                let dynamic = slots.iter().any(|(_, kind)| *kind == Scalar::PythonDynamic);
+                if dynamic {
+                    for &(slot, kind) in &slots {
+                        if kind != Scalar::PythonDynamic {
+                            if !matches!(kind, Scalar::Int | Scalar::UInt | Scalar::Bool | Scalar::Str | Scalar::Bytes) {
+                                return Err("nested lists and Result values are not supported as list elements".into());
+                            }
+                            writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", slot * 8).unwrap();
+                            self.python_box(kind)?;
+                            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+                        }
+                    }
+                } else {
+                    let mut element = None;
+                    for &(_, kind) in &slots {
+                        if let Some(previous) = element {
+                            if previous != kind {
+                                return Err("list elements must have one type".into());
+                            }
+                        } else {
+                            Scalar::list_of(kind)?;
+                            element = Some(kind);
+                        }
+                    }
                 }
                 writeln!(
                     self.code,
@@ -10009,7 +10025,7 @@ impl Codegen {
                     items.len()
                 )
                 .unwrap();
-                for (index, slot) in slots.iter().enumerate() {
+                for (index, &(slot, _)) in slots.iter().enumerate() {
                     writeln!(
                         self.code,
                         "    mov r10, QWORD PTR [rbp-{}]\n    mov QWORD PTR [rax+{}], r10",
@@ -10018,9 +10034,15 @@ impl Codegen {
                     )
                     .unwrap();
                 }
-                match element {
-                    Some(kind) => Scalar::list_of(kind),
-                    None => Ok(Scalar::ListEmpty),
+                if dynamic {
+                    writeln!(self.code, "    mov {}, rax\n    call gak_python_dynamic_list", self.arg0()).unwrap();
+                    self.python_check();
+                    Ok(Scalar::PythonDynamic)
+                } else {
+                    match slots.first() {
+                        Some((_, kind)) => Scalar::list_of(*kind),
+                        None => Ok(Scalar::ListEmpty),
+                    }
                 }
             }
             ExprKind::Index(list, index) => {
