@@ -4385,6 +4385,17 @@ impl Codegen {
                 return Err(format!("{name} expects 1 argument"));
             };
             let source = self.expr(value, caller_scope)?;
+            if source == Scalar::PythonDynamic {
+                let target_kind = if name == "i64" { 1 } else { 2 };
+                writeln!(self.code, "    mov {}, rax\n    mov {}, {target_kind}\n    call gak_python_dynamic_integer_convert", self.arg0(), self.arg1()).unwrap();
+                self.python_check();
+                self.code.push_str("    mov rax, QWORD PTR [rax+8]\n");
+                return Ok(if name == "i64" {
+                    Scalar::Int
+                } else {
+                    Scalar::UInt
+                });
+            }
             if !matches!(source, Scalar::Int | Scalar::UInt) {
                 return Err(format!("{name} expects i64 or u64"));
             }

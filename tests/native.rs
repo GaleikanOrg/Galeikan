@@ -4064,6 +4064,108 @@ fn native_python_builtin_arguments_reject_wrong_types_and_failed_assertions() {
 }
 
 #[test]
+fn native_python_integer_conversions_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "positive = 7\nnegative = -1\nbig = 9223372036854775808\nmaximum = 18446744073709551615\n",
+    );
+    let script = s.write(
+        "dynamic-conversions.gaks",
+        "requires { python.exec }\nimport py.helper\nprint i64(helper.positive)\nprint u64(helper.positive)\nprint u64(helper.big)\nprint u64(helper.maximum)\nprint i64(helper.negative)\n",
+    );
+    let expected = b"7\n7\n9223372036854775808\n18446744073709551615\n-1\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn native_python_integer_conversion_errors_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "negative = -1\nbig = 9223372036854775808\ntext = 'seven'\n",
+    );
+    for (name, expression, message) in [
+        ("signed-range", "i64(helper.big)", "i64 conversion out of range"),
+        ("unsigned-range", "u64(helper.negative)", "u64 conversion out of range"),
+        ("signed-type", "i64(helper.text)", "i64 expects i64 or u64"),
+        ("unsigned-type", "u64(helper.text)", "u64 expects i64 or u64"),
+    ] {
+        let script = s.write(
+            &format!("dynamic-conversion-{name}.gaks"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(message),
+                "{name}/{engine}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let built = s.compile(&script);
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&native.stderr).contains(message),
+            "{name}/native: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+    }
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;

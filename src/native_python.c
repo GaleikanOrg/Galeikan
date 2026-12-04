@@ -807,6 +807,30 @@ void *gak_python_dynamic_iter_length(const GakPythonResult *value) {
     return gak_python_dynamic_length(value);
 }
 
+void *gak_python_dynamic_integer_convert(const GakPythonResult *value,
+                                         uint64_t target_kind) {
+    gak_python_error = NULL;
+    if (target_kind != 1 && target_kind != 2) {
+        gak_py_fail("invalid integer conversion target");
+        return NULL;
+    }
+    const char *name = target_kind == 1 ? "i64" : "u64";
+    if (!value || (value->kind != 1 && value->kind != 2)) {
+        gak_py_fail("%s expects i64 or u64", name);
+        return NULL;
+    }
+    if (target_kind == 1 && value->kind == 2 && value->value > INT64_MAX) {
+        gak_py_fail("i64 conversion out of range");
+        return NULL;
+    }
+    if (target_kind == 2 && value->kind == 1 && (int64_t)value->value < 0) {
+        gak_py_fail("u64 conversion out of range");
+        return NULL;
+    }
+    GakPythonResult result = {target_kind, value->value};
+    return gak_py_snapshot(&result);
+}
+
 void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
     gak_python_error = NULL;
     if (!value) {
