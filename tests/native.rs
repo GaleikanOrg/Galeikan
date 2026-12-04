@@ -3958,6 +3958,112 @@ fn native_python_dynamic_for_loop_errors_match_interpreters() {
 }
 
 #[test]
+fn native_python_values_work_as_builtin_arguments() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "start = 1\nstop = 4\nstep = 2\nready = True\nmessage = 'ready'\n",
+    );
+    let script = s.write(
+        "dynamic-builtins.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.iter\nlet selected = iter.range(helper.start, helper.stop, helper.step)\nvar total = 0\nprint len(selected)\nprint selected[0]\nprint selected[1]\nfor item in iter.range(helper.start, helper.stop) {\n    total = total + item\n}\nprint total\nprint assert(helper.ready, helper.message)\n",
+    );
+    let expected = b"2\n1\n3\n6\ntrue\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn native_python_builtin_arguments_reject_wrong_types_and_failed_assertions() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "start = 'one'\nstop = 4\nstep = 0\nready = False\nmessage = 'custom failure'\n",
+    );
+    for (name, action, message) in [
+        ("range-type", "print iter.range(helper.start, helper.stop)", None),
+        ("range-step", "print iter.range(1, helper.stop, helper.step)", Some("range step must not be zero")),
+        ("assert-type", "print assert(helper.start, helper.message)", None),
+        ("assert-false", "print assert(helper.ready, helper.message)", Some("custom failure")),
+    ] {
+        let script = s.write(
+            &format!("dynamic-builtin-{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nimport std.iter\n{action}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            if let Some(message) = message {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(message),
+                    "{name}/{engine}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+        let built = s.compile(&script);
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        if let Some(message) = message {
+            assert!(
+                String::from_utf8_lossy(&native.stderr).contains(message),
+                "{name}/native: {}",
+                String::from_utf8_lossy(&native.stderr)
+            );
+        }
+    }
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;

@@ -3932,14 +3932,14 @@ impl Codegen {
         let end_slot = self.reserve_slot()?;
         let item_slot = self.reserve_slot()?;
         if args.len() == 2 {
-            if self.expr(&args[0], scope)? != Scalar::Int {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Int))? != Scalar::Int {
                 return Err("range start must be i64".into());
             }
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", index_slot * 8).unwrap();
         } else {
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], 0", index_slot * 8).unwrap();
         }
-        if self.expr(args.last().unwrap(), scope)? != Scalar::Int {
+        if self.expr_expected(args.last().unwrap(), scope, Some(Scalar::Int))? != Scalar::Int {
             return Err("range end must be i64".into());
         }
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", end_slot * 8).unwrap();
@@ -4329,7 +4329,7 @@ impl Codegen {
                 [condition, message] => (condition, Some(message)),
                 _ => return Err("assert expects 1 or 2 arguments".into()),
             };
-            if self.expr(condition, caller_scope)? != Scalar::Bool {
+            if self.expr_expected(condition, caller_scope, Some(Scalar::Bool))? != Scalar::Bool {
                 return Err("assert expects bool".into());
             }
             let passed = self.label();
@@ -4341,7 +4341,7 @@ impl Codegen {
                     condition_slot * 8
                 )
                 .unwrap();
-                if self.expr(message, caller_scope)? != Scalar::Str {
+                if self.expr_expected(message, caller_scope, Some(Scalar::Str))? != Scalar::Str {
                     return Err("assert message must be str".into());
                 }
                 writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    test r10, r10\n    jnz {passed}\n    jmp gak_analyze_error_dynamic\n{passed}:\n    mov eax, 1", condition_slot * 8).unwrap();
@@ -9502,7 +9502,7 @@ impl Codegen {
         let end_slot = self.reserve_slot()?;
         let step_slot = self.reserve_slot()?;
         if args.len() >= 2 {
-            if self.expr(&args[0], scope)? != Scalar::Int {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Int))? != Scalar::Int {
                 return Err("range start must be i64".into());
             }
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", start_slot * 8).unwrap();
@@ -9510,12 +9510,12 @@ impl Codegen {
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], 0", start_slot * 8).unwrap();
         }
         let end_arg = if args.len() == 1 { &args[0] } else { &args[1] };
-        if self.expr(end_arg, scope)? != Scalar::Int {
+        if self.expr_expected(end_arg, scope, Some(Scalar::Int))? != Scalar::Int {
             return Err("range end must be i64".into());
         }
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", end_slot * 8).unwrap();
         if args.len() == 3 {
-            if self.expr(&args[2], scope)? != Scalar::Int {
+            if self.expr_expected(&args[2], scope, Some(Scalar::Int))? != Scalar::Int {
                 return Err("range step must be i64".into());
             }
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", step_slot * 8).unwrap();
