@@ -798,6 +798,124 @@ void *gak_python_dynamic_list(uint64_t *list) {
     return gak_py_snapshot(&result);
 }
 
+/* std.list operations use the same flat, homogeneous list layout as the worker. */
+void *gak_python_dynamic_list_op(const GakPythonResult *left,
+                                 const GakPythonResult *right, uint64_t operation) {
+    gak_python_error = NULL;
+    if (!left || left->kind < 6 || left->kind > 10 || !left->value) {
+        gak_py_fail("list operation needs a List value");
+        return NULL;
+    }
+    const uint64_t *items = (const uint64_t *)(uintptr_t)left->value;
+    uint64_t count = items[0];
+    if (count > 100000) {
+        gak_py_fail("list exceeds 100000 items");
+        return NULL;
+    }
+    if (operation == 1) { /* count */
+        GakPythonResult result = {1, count};
+        return gak_py_snapshot(&result);
+    }
+    if (!right) {
+        gak_py_fail("list operation needs a second value");
+        return NULL;
+    }
+    if (operation == 4 || operation == 5) { /* contains, index_of */
+        const char *name = operation == 4 ? "contains" : "index_of";
+        if (right->kind < 1 || right->kind > 5) {
+            gak_py_fail("list.%s needs an i64, u64, bool, str, or bytes value", name);
+            return NULL;
+        }
+        for (uint64_t index = 0; index < count; index++) {
+            if (left->kind != right->kind + 5) {
+                gak_py_fail("equality needs two values of the same scalar type");
+                return NULL;
+            }
+            int equal = 0;
+            if (right->kind == 4 || right->kind == 5) {
+                const uint8_t *one = (const uint8_t *)(uintptr_t)items[index + 1];
+                const uint8_t *two = (const uint8_t *)(uintptr_t)right->value;
+                if (!one || !two) {
+                    gak_py_fail("invalid dynamic Python operand");
+                    return NULL;
+                }
+                uint64_t one_size, two_size;
+                memcpy(&one_size, one, 8);
+                memcpy(&two_size, two, 8);
+                equal = one_size == two_size && memcmp(one + 8, two + 8, (size_t)one_size) == 0;
+            } else {
+                equal = items[index + 1] == right->value;
+            }
+            if (equal) {
+                GakPythonResult result = {operation == 4 ? 3 : 1,
+                                          operation == 4 ? 1 : index};
+                return gak_py_snapshot(&result);
+            }
+        }
+        GakPythonResult result = {operation == 4 ? 3 : 1,
+                                  operation == 4 ? 0 : UINT64_MAX};
+        return gak_py_snapshot(&result);
+    }
+    uint64_t added = 0;
+    uint64_t kind = left->kind;
+    const uint64_t *other = NULL;
+    if (operation == 2) { /* append */
+        if (right->kind < 1 || right->kind > 5) {
+            gak_py_fail("list.append cannot add nested List or Result");
+            return NULL;
+        }
+        if (count && kind != right->kind + 5) {
+            gak_py_fail("list.append element type mismatch");
+            return NULL;
+        }
+        kind = count ? kind : right->kind + 5;
+        added = 1;
+    } else if (operation == 3) { /* concat */
+        if (right->kind < 6 || right->kind > 10 || !right->value) {
+            gak_py_fail("list.concat needs List values");
+            return NULL;
+        }
+        other = (const uint64_t *)(uintptr_t)right->value;
+        added = other[0];
+        if (added > 100000) {
+            gak_py_fail("list exceeds 100000 items");
+            return NULL;
+        }
+        if (count && added && kind != right->kind) {
+            gak_py_fail("list.concat element type mismatch");
+            return NULL;
+        }
+        if (!count) kind = right->kind;
+    } else {
+        gak_py_fail("invalid list operation");
+        return NULL;
+    }
+    if (added > 100000 - count) {
+        gak_py_fail("list exceeds 100000 items");
+        return NULL;
+    }
+    size_t bytes = (size_t)(count + added + 1) * sizeof(uint64_t);
+    if (bytes > GAK_PY_MEMORY_LIMIT - gak_py_allocated) {
+        gak_py_fail("native Python result memory exceeds 64 MiB");
+        return NULL;
+    }
+    uint64_t *result_items = malloc(bytes);
+    if (!result_items) {
+        gak_py_fail("native allocation failed");
+        return NULL;
+    }
+    gak_py_allocated += bytes;
+    result_items[0] = count + added;
+    memcpy(result_items + 1, items + 1, (size_t)count * sizeof(uint64_t));
+    if (operation == 2) {
+        result_items[count + 1] = right->value;
+    } else {
+        memcpy(result_items + count + 1, other + 1, (size_t)added * sizeof(uint64_t));
+    }
+    GakPythonResult result = {kind, (uint64_t)(uintptr_t)result_items};
+    return gak_py_snapshot(&result);
+}
+
 void *gak_python_dynamic_length(const GakPythonResult *value) {
     gak_python_error = NULL;
     if (!value) {

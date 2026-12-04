@@ -339,7 +339,7 @@ Run the [runnable example](../examples/process-reference.gak) with `galeikan run
 | `audit.passed`, `audit.failed` | Test the outcome of a `Finding`. |
 | `lab.mutate` | Generate a bounded list of immutable `Source` variants using bit flips, byte/integer boundaries, truncation, insertion, or deletion. |
 | `iter.range` | Produce a bounded integer-offset range for iteration. |
-| `list.count`, `list.append`, `list.concat` | Count, immutably append to, or concatenate homogeneous flat lists. |
+| `list.count`, `list.append`, `list.concat`, `list.contains`, `list.index_of` | Count, immutably append to, concatenate, search, or find the first index in homogeneous flat lists. `index_of` returns `-1` when absent. |
 | `result.ok`, `result.fail` | Construct a successful or failed `Result`. |
 | `result.is_ok`, `result.is_error`, `result.message`, `result.recover` | Test a `Result`, read its failure message, or use a fallback value. |
 | `cli.count`, `cli.arg`, `cli.int` | Count and read program arguments, including checked `i64` parsing. |
@@ -370,3 +370,5 @@ An `if` expression may mix a Python-provided result with a compatible Galeikan v
 The same branch conversion applies to `match` results. A `match` subject and its literal patterns still require matching static types; Python-provided values can appear in the result expressions.
 
 List literals can mix untyped Python results with Galeikan values when every runtime element is the same supported scalar type (`i64`, `u64`, `bool`, `str`, or `bytes`). Native builds check the elements at runtime and reject mixed types and nested lists, matching the interpreter and VM.
+
+Native `std.list` operations also accept untyped Python-provided flat lists. `count`, `append`, `concat`, `contains`, and `index_of` work with Python values and compatible Galeikan scalars or lists. Operations that produce a list keep it immutable; element types are checked at runtime and results remain bounded to 100,000 elements. The Python bridge's flat scalar-list restriction still applies.

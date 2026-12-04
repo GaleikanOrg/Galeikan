@@ -38,3 +38,5 @@ An `if` expression can return a Python-provided value in one branch and a compat
 `match` still requires a statically typed subject and same-type literal patterns. Its result branches may mix Python-provided and Galeikan values in native builds; only the selected static branch is boxed. A four-mode test covers selected and skipped arms, the default branch, text, and lists.
 
 List literals may now combine untyped Python results and Galeikan scalar values in native builds. Their elements are checked at runtime for one homogeneous scalar type, and nested Python lists are rejected. The result can be indexed, printed, assigned to a compatible typed list, or passed back to Python. AST, VM, bundle, and native tests cover success and type errors.
+
+Native `std.list.count`, `append`, `concat`, `contains`, and `index_of` now accept untyped Python lists and compatible mixed Galeikan/Python arguments. Four-mode tests on Windows and Linux check successful values and mismatched element-type errors; the existing static-list test remains green.

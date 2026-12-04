@@ -9578,6 +9578,12 @@ impl Codegen {
         match (name, args) {
             ("count", [list]) => {
                 let kind = self.expr(list, scope)?;
+                if kind == Scalar::PythonDynamic {
+                    writeln!(self.code, "    mov {}, rax\n    xor {}, {}\n    mov {}, 1\n    call gak_python_dynamic_list_op", self.arg0(), self.arg1(), self.arg1(), self.arg2()).unwrap();
+                    self.python_check();
+                    self.python_unbox(Scalar::Int)?;
+                    return Ok(Scalar::Int);
+                }
                 if kind.element().is_none() && kind != Scalar::ListEmpty {
                     return Err("list.count needs a List value".into());
                 }
@@ -9587,6 +9593,16 @@ impl Codegen {
             ("contains" | "index_of", [list, value]) => {
                 let position = name == "index_of";
                 let list_kind = self.expr(list, scope)?;
+                let list_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", list_slot * 8).unwrap();
+                let value_kind = self.expr(value, scope)?;
+                let value_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", value_slot * 8).unwrap();
+                if list_kind == Scalar::PythonDynamic || value_kind == Scalar::PythonDynamic {
+                    return self.dynamic_list_pair(list_slot, list_kind, value_slot, value_kind,
+                        if position { 5 } else { 4 },
+                        if position { Scalar::Int } else { Scalar::Bool });
+                }
                 let element = match list_kind {
                     Scalar::ListInt => Some(Scalar::Int),
                     Scalar::ListUInt => Some(Scalar::UInt),
@@ -9596,9 +9612,6 @@ impl Codegen {
                     Scalar::ListEmpty => None,
                     _ => return Err(format!("list.{name} needs a scalar List")),
                 };
-                let list_slot = self.reserve_slot()?;
-                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", list_slot * 8).unwrap();
-                let value_kind = self.expr(value, scope)?;
                 if !matches!(value_kind, Scalar::Int | Scalar::UInt | Scalar::Bool | Scalar::Str | Scalar::Bytes)
                     || element.is_some_and(|kind| kind != value_kind)
                 {
@@ -9608,7 +9621,6 @@ impl Codegen {
                     self.code.push_str(if position { "    mov rax, -1\n" } else { "    xor eax, eax\n" });
                     return Ok(if position { Scalar::Int } else { Scalar::Bool });
                 }
-                let value_slot = self.reserve_slot()?;
                 let index_slot = self.reserve_slot()?;
                 let loop_label = self.label();
                 let found = self.label();
@@ -9631,12 +9643,18 @@ impl Codegen {
             }
             ("append", [list, value]) => {
                 let list_kind = self.expr(list, scope)?;
-                if list_kind.element().is_none() && list_kind != Scalar::ListEmpty {
-                    return Err("list.append needs a List value".into());
-                }
                 let list_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", list_slot * 8).unwrap();
                 let value_kind = self.expr(value, scope)?;
+                let value_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", value_slot * 8).unwrap();
+                if list_kind == Scalar::PythonDynamic || value_kind == Scalar::PythonDynamic {
+                    return self.dynamic_list_pair(list_slot, list_kind, value_slot, value_kind, 2,
+                        Scalar::PythonDynamic);
+                }
+                if list_kind.element().is_none() && list_kind != Scalar::ListEmpty {
+                    return Err("list.append needs a List value".into());
+                }
                 let result_kind = if list_kind == Scalar::ListEmpty {
                     Scalar::list_of(value_kind)?
                 } else if list_kind.element() == Some(value_kind) {
@@ -9644,7 +9662,6 @@ impl Codegen {
                 } else {
                     return Err("list.append element has the wrong type".into());
                 };
-                let value_slot = self.reserve_slot()?;
                 let result_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    mov r10, QWORD PTR [rbp-{}]\n    mov rax, QWORD PTR [r10]\n    add rax, 1\n    call gak_alloc_list\n    mov QWORD PTR [rbp-{}], rax", value_slot * 8, list_slot * 8, result_slot * 8).unwrap();
                 self.copy_list_items(result_slot, list_slot, 0);
@@ -9653,13 +9670,17 @@ impl Codegen {
             }
             ("concat", [left, right]) => {
                 let left_kind = self.expr(left, scope)?;
-                if left_kind.element().is_none() && left_kind != Scalar::ListEmpty {
-                    return Err("list.concat needs List values".into());
-                }
                 let left_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
                 let right_kind = self.expr(right, scope)?;
-                if right_kind.element().is_none() && right_kind != Scalar::ListEmpty {
+                let right_slot = self.reserve_slot()?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", right_slot * 8).unwrap();
+                if left_kind == Scalar::PythonDynamic || right_kind == Scalar::PythonDynamic {
+                    return self.dynamic_list_pair(left_slot, left_kind, right_slot, right_kind, 3,
+                        Scalar::PythonDynamic);
+                }
+                if (left_kind.element().is_none() && left_kind != Scalar::ListEmpty)
+                    || (right_kind.element().is_none() && right_kind != Scalar::ListEmpty) {
                     return Err("list.concat needs List values".into());
                 }
                 let result_kind = if left_kind == Scalar::ListEmpty {
@@ -9669,9 +9690,8 @@ impl Codegen {
                 } else {
                     return Err("list.concat values have different element types".into());
                 };
-                let right_slot = self.reserve_slot()?;
                 let result_slot = self.reserve_slot()?;
-                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    mov r10, QWORD PTR [rbp-{}]\n    mov rax, QWORD PTR [r10]\n    mov r10, QWORD PTR [rbp-{}]\n    add rax, QWORD PTR [r10]\n    call gak_alloc_list\n    mov QWORD PTR [rbp-{}], rax", right_slot * 8, left_slot * 8, right_slot * 8, result_slot * 8).unwrap();
+                writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov rax, QWORD PTR [r10]\n    mov r10, QWORD PTR [rbp-{}]\n    add rax, QWORD PTR [r10]\n    call gak_alloc_list\n    mov QWORD PTR [rbp-{}], rax", left_slot * 8, right_slot * 8, result_slot * 8).unwrap();
                 self.copy_list_items(result_slot, left_slot, 0);
                 self.copy_list_items(result_slot, right_slot, left_slot);
                 writeln!(
@@ -9684,6 +9704,25 @@ impl Codegen {
             }
             _ => Err(format!("unknown native list function {name}")),
         }
+    }
+
+    fn dynamic_list_pair(&mut self, left_slot: usize, left_kind: Scalar,
+                         right_slot: usize, right_kind: Scalar, operation: u8,
+                         result_kind: Scalar) -> Result<Scalar, String> {
+        for (slot, kind) in [(left_slot, left_kind), (right_slot, right_kind)] {
+            if kind != Scalar::PythonDynamic {
+                writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", slot * 8).unwrap();
+                self.python_box(kind)?;
+                writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
+            }
+        }
+        writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, {operation}\n    call gak_python_dynamic_list_op", self.arg0(), left_slot * 8,
+            self.arg1(), right_slot * 8, self.arg2()).unwrap();
+        self.python_check();
+        if result_kind != Scalar::PythonDynamic {
+            self.python_unbox(result_kind)?;
+        }
+        Ok(result_kind)
     }
 
     fn copy_list_items(&mut self, dest_slot: usize, source_slot: usize, offset_slot: usize) {
