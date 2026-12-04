@@ -1276,6 +1276,96 @@ fn file_write_text_preserves_utf8_and_never_overwrites() {
     }
 }
 
+#[test]
+fn file_write_accepts_python_paths_and_payloads_across_modes() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def name(value):\n    return value\ndef payload():\n    return b'\\x00\\xff'\ndef text():\n    return 'Gä'\n",
+    );
+    let script = s.write(
+        "python-write.gak",
+        "requires { python.exec, file.write }\nimport py.helper\nimport std.file\nimport std.cli\nlet path = helper.name(cli.arg(0))\nprint file.write(path, helper.payload())\nprint file.write_text(helper.name(cli.arg(1)), helper.text())\n",
+    );
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let built_bundle = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "{}", String::from_utf8_lossy(&built_bundle.stderr));
+    let built_native = s.compile(&script);
+    assert!(built_native.status.success(), "{}", String::from_utf8_lossy(&built_native.stderr));
+    let executable = PathBuf::from(String::from_utf8(built_native.stdout).unwrap().trim());
+    for mode in ["ast", "vm", "bundle", "native"] {
+        let binary_name = format!("{mode}.bin");
+        let text_name = format!("{mode}.txt");
+        let mut command = if mode == "native" {
+            Command::new(&executable)
+        } else {
+            let mut command = Command::new(galeikan);
+            if mode == "bundle" {
+                command.arg("exec").arg(script.with_extension("gakb"));
+            } else {
+                command.arg("run").arg(&script).args(["--engine", mode]);
+            }
+            command
+        };
+        let output = command
+            .args(["--allow-python", python_command(), "--allow-write"])
+            .arg(&s.0)
+            .args(["--", &binary_name, &text_name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"2\n3\n", "{mode}");
+        assert_eq!(fs::read(s.0.join(&binary_name)).unwrap(), b"\x00\xff", "{mode}");
+        assert_eq!(fs::read(s.0.join(&text_name)).unwrap(), "Gä".as_bytes(), "{mode}");
+    }
+}
+
+#[test]
+fn file_write_rejects_wrong_python_types_without_creating_output() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "bad_path = 7\nbad_bytes = 'text'\nbad_text = b'bytes'\npayload = b'good'\n",
+    );
+    for (name, action) in [
+        ("path", "file.write(helper.bad_path, helper.payload)"),
+        ("bytes", "file.write(\"bad.bin\", helper.bad_bytes)"),
+        ("text", "file.write_text(\"bad.txt\", helper.bad_text)"),
+    ] {
+        let script = s.write(
+            &format!("python-write-{name}.gak"),
+            &format!("requires {{ python.exec, file.write }}\nimport py.helper\nimport std.file\nprint {action}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command(), "--allow-write"])
+                .arg(&s.0)
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+        }
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command(), "--allow-write"])
+            .arg(&s.0)
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(!s.0.join("bad.bin").exists(), "{name} created bad.bin");
+        assert!(!s.0.join("bad.txt").exists(), "{name} created bad.txt");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_accepts_full_dword_process_grants_in_all_engines() {

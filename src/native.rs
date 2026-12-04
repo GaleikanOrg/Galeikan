@@ -7981,12 +7981,13 @@ impl Codegen {
         let ("write" | "write_text", [path, data]) = (name, args) else {
             return Err(format!("unknown native file function or wrong arguments: {name}"));
         };
-        if self.expr(path, scope)? != Scalar::Str {
+        if self.expr_expected(path, scope, Some(Scalar::Str))? != Scalar::Str {
             return Err(format!("file.{name} path must be str"));
         }
         let path_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", path_slot * 8).unwrap();
-        let kind = match (name, self.expr(data, scope)?) {
+        let expected = if name == "write_text" { Scalar::Str } else { Scalar::Bytes };
+        let kind = match (name, self.expr_expected(data, scope, Some(expected))?) {
             ("write", Scalar::Bytes) => 0,
             ("write", Scalar::Source) => 1,
             ("write_text", Scalar::Str) => 2,
