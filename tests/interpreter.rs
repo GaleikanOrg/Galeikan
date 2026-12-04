@@ -40,6 +40,60 @@ fn inspect_bundle_verifies_checksum_without_running_code() {
     assert!(stderr(&corrupted).contains("checksum mismatch"));
 }
 
+#[test]
+fn bundle_format_25_accepts_version_24_compatible_payload() {
+    let s = Sandbox::new();
+    let script = s.write("bundle-version.gak", "print 7\n");
+    let built = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", stderr(&built));
+    let current = script.with_extension("gakb");
+    let inspected = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("inspect")
+        .arg(&current)
+        .output()
+        .unwrap();
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    assert!(stdout(&inspected).contains("Format version: 25"));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(&current)
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", stderr(&executed));
+    assert_eq!(stdout(&executed), "7\n");
+
+    // This program uses only version 24 opcodes; rebuild its envelope with the old version.
+    let bytes = fs::read(&current).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_slice(&bytes[48..]).unwrap();
+    payload["version"] = serde_json::json!(24);
+    let payload = serde_json::to_vec(&payload).unwrap();
+    let mut old = Vec::with_capacity(payload.len() + 48);
+    old.extend_from_slice(&bytes[..8]);
+    old.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    old.extend_from_slice(&sha2::Sha256::digest(&payload));
+    old.extend_from_slice(&payload);
+    let legacy = s.dir.join("previous.gakb");
+    fs::write(&legacy, old).unwrap();
+    let inspected = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("inspect")
+        .arg(&legacy)
+        .output()
+        .unwrap();
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    assert!(stdout(&inspected).contains("Format version: 24"));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(&legacy)
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", stderr(&executed));
+    assert_eq!(stdout(&executed), "7\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bundle_commands_reject_fifo_without_waiting_for_a_writer() {
