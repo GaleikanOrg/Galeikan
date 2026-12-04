@@ -61,6 +61,10 @@ typedef struct {
     uint64_t value;
 } GakPythonResult;
 
+extern int64_t gak_native_text_length(const uint8_t *box);
+extern int gak_native_text_slice_bounds(const uint8_t *box, int64_t start,
+                                        int64_t count, uint64_t bounds[2]);
+
 uint8_t *gak_python_error;
 static int gak_py_started;
 static size_t gak_py_allocated;
@@ -765,6 +769,80 @@ void *gak_python_box_value(uint64_t kind, uint64_t value) {
         return NULL;
     }
     GakPythonResult result = {kind, value};
+    return gak_py_snapshot(&result);
+}
+
+void *gak_python_dynamic_length(const GakPythonResult *value) {
+    gak_python_error = NULL;
+    if (!value) {
+        gak_py_fail("invalid dynamic Python value");
+        return NULL;
+    }
+    if (value->kind != 4 && value->kind != 5 &&
+        (value->kind < 6 || value->kind > 10)) {
+        gak_py_fail("len expects List, Offsets, Regions, bytes, Source, or str");
+        return NULL;
+    }
+    const uint64_t *box = (const uint64_t *)(uintptr_t)value->value;
+    if (!box) {
+        gak_py_fail("invalid dynamic Python value");
+        return NULL;
+    }
+    GakPythonResult result = {1, 0};
+    if (value->kind == 4) {
+        result.value = (uint64_t)gak_native_text_length((const uint8_t *)box);
+    } else if (value->kind == 5 || (value->kind >= 6 && value->kind <= 10)) {
+        result.value = box[0];
+    }
+    return gak_py_snapshot(&result);
+}
+
+void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
+    gak_python_error = NULL;
+    if (!value) {
+        gak_py_fail("invalid dynamic Python value");
+        return NULL;
+    }
+    if (value->kind != 4 && value->kind != 5 &&
+        (value->kind < 6 || value->kind > 10)) {
+        gak_py_fail("indexing expects List, Offsets, Regions, bytes, Source, or str");
+        return NULL;
+    }
+    const uint64_t *box = (const uint64_t *)(uintptr_t)value->value;
+    if (!box) {
+        gak_py_fail("invalid dynamic Python value");
+        return NULL;
+    }
+    GakPythonResult result = {0, 0};
+    if (value->kind >= 6 && value->kind <= 10) {
+        if (index < 0 || (uint64_t)index >= box[0]) {
+            gak_py_fail("list index out of range");
+            return NULL;
+        }
+        result.kind = value->kind - 5;
+        result.value = box[(uint64_t)index + 1];
+    } else if (value->kind == 5) {
+        if (index < 0 || (uint64_t)index >= box[0]) {
+            gak_py_fail("byte index out of range");
+            return NULL;
+        }
+        result.kind = 1;
+        result.value = ((const uint8_t *)box)[(uint64_t)index + 8];
+    } else if (value->kind == 4) {
+        uint64_t bounds[2];
+        if (!gak_native_text_slice_bounds((const uint8_t *)box, index, 1, bounds)) {
+            gak_py_fail("text index out of range");
+            return NULL;
+        }
+        uint8_t *character = gak_py_box(
+            (const char *)box + 8 + bounds[0], (size_t)bounds[1]);
+        if (!character) {
+            gak_py_fail("native Python result memory exceeds 64 MiB");
+            return NULL;
+        }
+        result.kind = 4;
+        result.value = (uint64_t)(uintptr_t)character;
+    }
     return gak_py_snapshot(&result);
 }
 

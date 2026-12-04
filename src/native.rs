@@ -4339,6 +4339,11 @@ impl Codegen {
                 return Err("len expects 1 argument".into());
             };
             match self.expr(value, caller_scope)? {
+                Scalar::PythonDynamic => {
+                    writeln!(self.code, "    mov {}, rax\n    call gak_python_dynamic_length", self.arg0()).unwrap();
+                    self.python_check();
+                    self.code.push_str("    mov rax, QWORD PTR [rax+8]\n");
+                }
                 Scalar::Bytes => self.code.push_str("    mov rax, QWORD PTR [rax]\n"),
                 Scalar::Source => self.code.push_str(
                     "    mov r10, QWORD PTR [rax+24]\n    sub r10, QWORD PTR [rax+16]\n    mov rax, r10\n",
@@ -9973,10 +9978,15 @@ impl Codegen {
                 let list_kind = self.expr(list, scope)?;
                 let slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
-                if self.expr(index, scope)? != Scalar::Int {
+                if self.expr_expected(index, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err("index must be i64".into());
                 }
                 match list_kind {
+                    Scalar::PythonDynamic => {
+                        writeln!(self.code, "    mov {}, rax\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_python_dynamic_index", self.arg1(), self.arg0(), slot * 8).unwrap();
+                        self.python_check();
+                        Ok(Scalar::PythonDynamic)
+                    }
                     Scalar::Str => {
                         let index_slot = self.reserve_slot()?;
                         writeln!(

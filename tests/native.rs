@@ -3653,6 +3653,111 @@ fn native_python_dynamic_binary_errors_match_interpreters() {
 }
 
 #[test]
+fn native_python_dynamic_lengths_and_indices_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "words = ['alpha', 'beta']\nword = 'Gä'\ndata = b'\\x00\\xff'\ndef one():\n    return 1\ndef echo(value):\n    return value\n",
+    );
+    let script = s.write(
+        "dynamic-index.gak",
+        "requires { python.exec }\nimport py.helper\nlet words = helper.words\nlet word = helper.word\nlet data = helper.data\nlet position = helper.one()\nprint len(words)\nprint words[position]\nprint len(word)\nprint word[position]\nprint len(data)\nprint data[position]\nprint helper.echo(words[position])\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            "2\nbeta\n2\nä\n2\n255\nbeta\n".as_bytes(),
+            "{engine}"
+        );
+    }
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, "2\nbeta\n2\nä\n2\n255\nbeta\n".as_bytes());
+}
+
+#[test]
+fn native_python_dynamic_index_errors_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "words = ['alpha', 'beta']\nword = 'Gä'\ndata = b'\\x00\\xff'\nnumber = 7\n",
+    );
+    for (name, expression, message) in [
+        ("length-type", "len(number)", "len expects"),
+        ("list-bounds", "words[2]", "list index out of range"),
+        ("text-bounds", "word[2]", "text index out of range"),
+        ("byte-bounds", "data[-1]", "byte index out of range"),
+    ] {
+        let script = s.write(
+            &format!("dynamic-index-{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nlet words = helper.words\nlet word = helper.word\nlet data = helper.data\nlet number = helper.number\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(message),
+                "{name}/{engine}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let built = s.compile(&script);
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&native.stderr).contains(message),
+            "{name}/native: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+    }
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;
