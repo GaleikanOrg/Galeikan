@@ -3861,6 +3861,103 @@ fn native_python_dynamic_slice_errors_match_interpreters() {
 }
 
 #[test]
+fn native_python_dynamic_for_loops_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "words = ['alpha', 'beta']\nword = 'Gä'\ndata = b'\\x01\\x02'\nempty = []\nnumber = 7\n",
+    );
+    let script = s.write(
+        "dynamic-for.gak",
+        "requires { python.exec }\nimport py.helper\nvar sum = 0\nfor word in helper.words {\n    print word\n}\nfor letter in helper.word {\n    print letter\n}\nfor byte in helper.data {\n    sum = sum + byte\n}\nprint sum\nfor unused in helper.empty {\n    print unused\n}\n",
+    );
+    let expected = "alpha\nbeta\nG\nä\n3\n".as_bytes();
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built = s.compile(&script);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn native_python_dynamic_for_loop_errors_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "number = 7\nlong_text = 'a' * 100001\n");
+    for (name, value, message) in [
+        ("wrong-type", "number", "for expects a List"),
+        ("limit", "long_text", "loop exceeds 100000 items"),
+    ] {
+        let script = s.write(
+            &format!("dynamic-for-{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nfor item in helper.{value} {{\n    print item\n}}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(message),
+                "{name}/{engine}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let built = s.compile(&script);
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&native.stderr).contains(message),
+            "{name}/native: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+    }
+}
+
+#[test]
 fn native_python_calls_are_typed_stateful_and_permission_gated() {
     if !gcc_available() || !python_available() {
         return;

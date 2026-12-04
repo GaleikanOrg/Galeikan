@@ -4000,7 +4000,9 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<(), String> {
         let kind = self.expr(iterable, scope)?;
-        let element = if matches!(kind, Scalar::Offsets | Scalar::Bytes | Scalar::Source) {
+        let element = if kind == Scalar::PythonDynamic {
+            Scalar::PythonDynamic
+        } else if matches!(kind, Scalar::Offsets | Scalar::Bytes | Scalar::Source) {
             Scalar::Int
         } else if kind == Scalar::Str {
             Scalar::Str
@@ -4029,6 +4031,11 @@ impl Codegen {
         } else {
             None
         };
+        let dynamic_count_slot = if kind == Scalar::PythonDynamic {
+            Some(self.reserve_slot()?)
+        } else {
+            None
+        };
         writeln!(
             self.code,
             "    mov QWORD PTR [rbp-{}], rax\n    mov QWORD PTR [rbp-{}], 0",
@@ -4036,7 +4043,11 @@ impl Codegen {
             index_slot * 8
         )
         .unwrap();
-        if kind == Scalar::Bytes {
+        if let Some(count_slot) = dynamic_count_slot {
+            writeln!(self.code, "    mov {}, rax\n    call gak_python_dynamic_iter_length", self.arg0()).unwrap();
+            self.python_check();
+            writeln!(self.code, "    mov rax, QWORD PTR [rax+8]\n    cmp rax, 100000\n    ja gak_loop_limit\n    mov QWORD PTR [rbp-{}], rax", count_slot * 8).unwrap();
+        } else if kind == Scalar::Bytes {
             writeln!(
                 self.code,
                 "    cmp QWORD PTR [rax], 100000\n    ja gak_loop_limit"
@@ -4062,6 +4073,8 @@ impl Codegen {
         .unwrap();
         if kind == Scalar::Source {
             self.code.push_str("    mov r11, QWORD PTR [r10+24]\n    sub r11, QWORD PTR [r10+16]\n    cmp rax, r11\n");
+        } else if let Some(count_slot) = dynamic_count_slot {
+            writeln!(self.code, "    cmp rax, QWORD PTR [rbp-{}]", count_slot * 8).unwrap();
         } else if let Some((length_slot, _, _)) = text_slots {
             writeln!(
                 self.code,
@@ -4076,7 +4089,10 @@ impl Codegen {
         }
         writeln!(self.code, "    jae {end}").unwrap();
         self.tick();
-        if kind == Scalar::Bytes {
+        if kind == Scalar::PythonDynamic {
+            writeln!(self.code, "    mov {}, r10\n    mov {}, rax\n    call gak_python_dynamic_index", self.arg0(), self.arg1()).unwrap();
+            self.python_check();
+        } else if kind == Scalar::Bytes {
             self.code.push_str("    movzx eax, BYTE PTR [r10+rax+8]\n");
         } else if kind == Scalar::Source {
             self.code.push_str("    add rax, QWORD PTR [r10+16]\n    mov r10, QWORD PTR [r10]\n    movzx eax, BYTE PTR [r10+rax+8]\n");

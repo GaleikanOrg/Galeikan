@@ -797,6 +797,16 @@ void *gak_python_dynamic_length(const GakPythonResult *value) {
     return gak_py_snapshot(&result);
 }
 
+void *gak_python_dynamic_iter_length(const GakPythonResult *value) {
+    gak_python_error = NULL;
+    if (!value || (value->kind != 4 && value->kind != 5 &&
+                   (value->kind < 6 || value->kind > 10))) {
+        gak_py_fail("for expects a List, Offsets, bytes, Source, str, Disassembly, or Regions");
+        return NULL;
+    }
+    return gak_python_dynamic_length(value);
+}
+
 void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
     gak_python_error = NULL;
     if (!value) {
