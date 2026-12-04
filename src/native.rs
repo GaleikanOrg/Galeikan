@@ -10026,6 +10026,7 @@ impl Codegen {
                     Scalar::Bytes
                         | Scalar::Source
                         | Scalar::Str
+                        | Scalar::PythonDynamic
                         | Scalar::Offsets
                         | Scalar::Regions
                         | Scalar::ListEmpty
@@ -10039,7 +10040,7 @@ impl Codegen {
                 let value_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", value_slot * 8).unwrap();
                 if let Some(start) = start {
-                    if self.expr(start, scope)? != Scalar::Int {
+                    if self.expr_expected(start, scope, Some(Scalar::Int))? != Scalar::Int {
                         return Err("slice start must be i64".into());
                     }
                 } else {
@@ -10048,12 +10049,13 @@ impl Codegen {
                 let start_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", start_slot * 8).unwrap();
                 if let Some(end) = end {
-                    if self.expr(end, scope)? != Scalar::Int {
+                    if self.expr_expected(end, scope, Some(Scalar::Int))? != Scalar::Int {
                         return Err("slice end must be i64".into());
                     }
                 } else {
                     writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", value_slot * 8).unwrap();
                     match kind {
+                        Scalar::PythonDynamic => self.code.push_str("    mov rax, -1\n"),
                         Scalar::Source => self.code.push_str("    mov r10, QWORD PTR [rax+24]\n    sub r10, QWORD PTR [rax+16]\n    mov rax, r10\n"),
                         Scalar::Str => {
                             self.uses_text = true;
@@ -10061,6 +10063,15 @@ impl Codegen {
                         }
                         _ => self.code.push_str("    mov rax, QWORD PTR [rax]\n"),
                     }
+                }
+                if kind == Scalar::PythonDynamic {
+                    if end.is_some() {
+                        self.code.push_str("    test rax, rax\n    js gak_slice_end\n");
+                    }
+                    let end_slot = self.reserve_slot()?;
+                    writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call gak_python_dynamic_slice", end_slot * 8, self.arg0(), value_slot * 8, self.arg1(), start_slot * 8, self.arg2(), end_slot * 8).unwrap();
+                    self.python_check();
+                    return Ok(Scalar::PythonDynamic);
                 }
                 writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    test r10, r10\n    js gak_slice_start\n    test rax, rax\n    js gak_slice_end\n    cmp r10, rax\n    ja gak_slice_bounds\n    mov r11, QWORD PTR [rbp-{}]", start_slot * 8, value_slot * 8).unwrap();
                 if kind == Scalar::Str {

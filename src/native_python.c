@@ -846,6 +846,74 @@ void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
     return gak_py_snapshot(&result);
 }
 
+void *gak_python_dynamic_slice(const GakPythonResult *value, int64_t start,
+                               int64_t end) {
+    gak_python_error = NULL;
+    if (start < 0) {
+        gak_py_fail("slice start must not be negative");
+        return NULL;
+    }
+    if (!value || (value->kind != 4 && value->kind != 5 &&
+                   (value->kind < 6 || value->kind > 10))) {
+        gak_py_fail("slicing expects List, Offsets, Regions, bytes, Source, or str");
+        return NULL;
+    }
+    const uint64_t *box = (const uint64_t *)(uintptr_t)value->value;
+    if (!box) {
+        gak_py_fail("invalid dynamic Python value");
+        return NULL;
+    }
+    int64_t length = value->kind == 4 ?
+        gak_native_text_length((const uint8_t *)box) : (int64_t)box[0];
+    if (end == -1) end = length;
+    if (end < 0 || start > end || end > length) {
+        gak_py_fail("slice out of range");
+        return NULL;
+    }
+    GakPythonResult result = {value->kind, 0};
+    uint64_t first = (uint64_t)start;
+    uint64_t count = (uint64_t)(end - start);
+    if (value->kind >= 6 && value->kind <= 10) {
+        size_t bytes = ((size_t)count + 1) * sizeof(uint64_t);
+        if (bytes > GAK_PY_MEMORY_LIMIT - gak_py_allocated) {
+            gak_py_fail("native Python result memory exceeds 64 MiB");
+            return NULL;
+        }
+        uint64_t *section = malloc(bytes);
+        if (!section) {
+            gak_py_fail("native allocation failed");
+            return NULL;
+        }
+        gak_py_allocated += bytes;
+        section[0] = count;
+        memcpy(section + 1, box + first + 1, (size_t)count * sizeof(uint64_t));
+        result.value = (uint64_t)(uintptr_t)section;
+    } else if (value->kind == 5) {
+        uint8_t *section = gak_py_box(
+            (const char *)box + 8 + first, (size_t)count);
+        if (!section) {
+            gak_py_fail("native Python result memory exceeds 64 MiB");
+            return NULL;
+        }
+        result.value = (uint64_t)(uintptr_t)section;
+    } else {
+        uint64_t bounds[2];
+        if (!gak_native_text_slice_bounds((const uint8_t *)box, start,
+                                          end - start, bounds)) {
+            gak_py_fail("slice out of range");
+            return NULL;
+        }
+        uint8_t *section = gak_py_box(
+            (const char *)box + 8 + bounds[0], (size_t)bounds[1]);
+        if (!section) {
+            gak_py_fail("native Python result memory exceeds 64 MiB");
+            return NULL;
+        }
+        result.value = (uint64_t)(uintptr_t)section;
+    }
+    return gak_py_snapshot(&result);
+}
+
 /* Binary operation numbers are emitted explicitly by Codegen::python_binary_op. */
 enum {
     GAK_PY_ADD = 1, GAK_PY_SUB, GAK_PY_MUL, GAK_PY_DIV, GAK_PY_REM,
