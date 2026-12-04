@@ -2228,6 +2228,22 @@ impl Codegen {
         writeln!(self.code, "    test rax, rax\n    jnz {ready}\n    mov rax, QWORD PTR [rip+gak_python_error]\n    jmp gak_python_error_dynamic\n{ready}:").unwrap();
     }
 
+    fn python_unary(&mut self, operation: u8) {
+        writeln!(self.code, "    mov {}, rax\n    mov {}, {operation}\n    call gak_python_dynamic_unary", self.arg0(), self.arg1()).unwrap();
+        self.python_check();
+    }
+
+    fn bool_expr(&mut self, expr: &Expr, scope: &HashMap<String, Binding>) -> Result<Scalar, String> {
+        let kind = self.expr(expr, scope)?;
+        if kind == Scalar::PythonDynamic {
+            self.python_unary(4);
+            self.python_unbox(Scalar::Bool)?;
+            Ok(Scalar::Bool)
+        } else {
+            Ok(kind)
+        }
+    }
+
     fn python_unbox(&mut self, expected: Scalar) -> Result<(), String> {
         let tag = Self::python_kind(expected)?;
         let ready = self.label();
@@ -3867,7 +3883,7 @@ impl Codegen {
         let end = self.label();
         writeln!(self.code, "{start}:").unwrap();
         self.tick();
-        if self.expr(condition, scope)? != Scalar::Bool {
+        if self.bool_expr(condition, scope)? != Scalar::Bool {
             return Err("while condition must be bool".into());
         }
         self.code.push_str("    test rax, rax\n");
@@ -3888,7 +3904,7 @@ impl Codegen {
         no: &[BlockStmt],
         scope: &HashMap<String, Binding>,
     ) -> Result<(), String> {
-        if self.expr(condition, scope)? != Scalar::Bool {
+        if self.bool_expr(condition, scope)? != Scalar::Bool {
             return Err("if condition must be bool".into());
         }
         let otherwise = self.label();
@@ -10196,7 +10212,12 @@ impl Codegen {
                 Ok(kind)
             }
             ExprKind::Neg(inner) => {
-                if self.expr(inner, scope)? != Scalar::Int {
+                let kind = self.expr(inner, scope)?;
+                if kind == Scalar::PythonDynamic {
+                    self.python_unary(1);
+                    return Ok(Scalar::PythonDynamic);
+                }
+                if kind != Scalar::Int {
                     return Err("negation expects i64".into());
                 }
                 self.code.push_str("    neg rax\n    jo gak_overflow\n");
@@ -10204,6 +10225,10 @@ impl Codegen {
             }
             ExprKind::BitNot(inner) => {
                 let kind = self.expr(inner, scope)?;
+                if kind == Scalar::PythonDynamic {
+                    self.python_unary(2);
+                    return Ok(Scalar::PythonDynamic);
+                }
                 if !matches!(kind, Scalar::Int | Scalar::UInt) {
                     return Err("bitwise not expects i64 or u64".into());
                 }
@@ -10211,33 +10236,38 @@ impl Codegen {
                 Ok(kind)
             }
             ExprKind::Not(inner) => {
-                if self.expr(inner, scope)? != Scalar::Bool {
+                let kind = self.expr(inner, scope)?;
+                if kind == Scalar::PythonDynamic {
+                    self.python_unary(3);
+                    return Ok(Scalar::PythonDynamic);
+                }
+                if kind != Scalar::Bool {
                     return Err("not expects bool".into());
                 }
                 self.code.push_str("    xor rax, 1\n");
                 Ok(Scalar::Bool)
             }
             ExprKind::Binary(left, Op::And, right) => {
-                if self.expr(left, scope)? != Scalar::Bool {
+                if self.bool_expr(left, scope)? != Scalar::Bool {
                     return Err("and expects bool".into());
                 }
                 let end = self.label();
                 self.code.push_str("    test rax, rax\n");
                 writeln!(self.code, "    jz {end}").unwrap();
-                if self.expr(right, scope)? != Scalar::Bool {
+                if self.bool_expr(right, scope)? != Scalar::Bool {
                     return Err("and expects bool".into());
                 }
                 writeln!(self.code, "{end}:").unwrap();
                 Ok(Scalar::Bool)
             }
             ExprKind::Binary(left, Op::Or, right) => {
-                if self.expr(left, scope)? != Scalar::Bool {
+                if self.bool_expr(left, scope)? != Scalar::Bool {
                     return Err("or expects bool".into());
                 }
                 let end = self.label();
                 self.code.push_str("    test rax, rax\n");
                 writeln!(self.code, "    jnz {end}").unwrap();
-                if self.expr(right, scope)? != Scalar::Bool {
+                if self.bool_expr(right, scope)? != Scalar::Bool {
                     return Err("or expects bool".into());
                 }
                 writeln!(self.code, "{end}:").unwrap();
@@ -10245,7 +10275,7 @@ impl Codegen {
             }
             ExprKind::Binary(left, op, right) => self.binary(left, *op, right, scope, None),
             ExprKind::If(condition, yes, no) => {
-                if self.expr(condition, scope)? != Scalar::Bool {
+                if self.bool_expr(condition, scope)? != Scalar::Bool {
                     return Err("if condition must be bool".into());
                 }
                 let else_label = self.label();

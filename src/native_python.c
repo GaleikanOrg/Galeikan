@@ -948,6 +948,53 @@ void *gak_python_dynamic_slice(const GakPythonResult *value, int64_t start,
     return gak_py_snapshot(&result);
 }
 
+/* Unary operation numbers are emitted explicitly by Codegen::python_unary. */
+void *gak_python_dynamic_unary(const GakPythonResult *value, uint64_t operation) {
+    gak_python_error = NULL;
+    if (!value) {
+        gak_py_fail("invalid dynamic Python operand");
+        return NULL;
+    }
+    GakPythonResult result = *value;
+    switch (operation) {
+        case 1: /* signed negation */
+            if (value->kind != 1) {
+                gak_py_fail("integer expected");
+                return NULL;
+            }
+            if ((int64_t)value->value == INT64_MIN) {
+                gak_py_fail("integer overflow");
+                return NULL;
+            }
+            result.value = (uint64_t)(-(int64_t)value->value);
+            break;
+        case 2: /* bitwise not */
+            if (value->kind != 1 && value->kind != 2) {
+                gak_py_fail("bitwise not expects i64 or u64");
+                return NULL;
+            }
+            result.value = ~value->value;
+            break;
+        case 3: /* boolean not */
+            if (value->kind != 3) {
+                gak_py_fail("boolean expected");
+                return NULL;
+            }
+            result.value = !value->value;
+            break;
+        case 4: /* boolean condition */
+            if (value->kind != 3) {
+                gak_py_fail("boolean expected");
+                return NULL;
+            }
+            break;
+        default:
+            gak_py_fail("invalid dynamic Python unary operator");
+            return NULL;
+    }
+    return gak_py_snapshot(&result);
+}
+
 /* Binary operation numbers are emitted explicitly by Codegen::python_binary_op. */
 enum {
     GAK_PY_ADD = 1, GAK_PY_SUB, GAK_PY_MUL, GAK_PY_DIV, GAK_PY_REM,

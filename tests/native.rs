@@ -3798,6 +3798,106 @@ fn native_python_dynamic_binary_matches_interpreters() {
 }
 
 #[test]
+fn native_python_dynamic_unary_matches_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def signed():\n    return -7\ndef unsigned():\n    return 2**63 + 3\ndef flag():\n    return True\ndef more(value):\n    return value < 2\ndef explode():\n    raise RuntimeError('must not run')\ndef minimum():\n    return -(2**63)\n",
+    );
+    let script = s.write(
+        "dynamic-unary.gak",
+        "requires { python.exec }\nimport py.helper\nlet signed = helper.signed()\nlet unsigned = helper.unsigned()\nlet flag = helper.flag()\nvar index = 0\nprint -signed\nprint ~signed\nprint ~unsigned\nprint not flag\nprint -helper.signed()\nprint not helper.flag()\nprint flag or helper.explode()\nprint not flag and helper.explode()\nprint flag and helper.flag()\nprint if flag { \"yes\" } else { \"no\" }\nif flag {\n    print \"branch\"\n} else {\n    print \"other\"\n}\nwhile helper.more(index) {\n    index += 1\n}\nprint index\n",
+    );
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(expected) = &reference {
+            assert_eq!(&output.stdout, expected, "{engine}");
+        } else {
+            reference = Some(output.stdout);
+        }
+    }
+    assert_eq!(reference.as_deref(), Some(&b"7\n6\n9223372036854775804\nfalse\n7\nfalse\ntrue\nfalse\ntrue\nyes\nbranch\n2\n"[..]));
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, reference.as_ref().unwrap().as_slice());
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
+}
+
+#[test]
+fn native_python_dynamic_unary_errors_match_interpreters() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def signed():\n    return -7\ndef flag():\n    return True\ndef minimum():\n    return -(2**63)\n",
+    );
+    for (name, expression, expected) in [
+        ("wrong-neg", "-helper.flag()", "integer expected"),
+        ("wrong-bit-not", "~helper.flag()", "bitwise not expects i64 or u64"),
+        ("wrong-not", "not helper.signed()", "boolean expected"),
+        ("wrong-and", "helper.signed() and true", "boolean expected"),
+        ("wrong-or", "helper.signed() or false", "boolean expected"),
+        ("wrong-if", "if helper.signed() { \"yes\" } else { \"no\" }", "boolean expected"),
+        ("overflow", "-helper.minimum()", "integer overflow"),
+    ] {
+        let script = s.write(
+            &format!("{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&native.stderr).contains(expected), "{name}: {}", String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[test]
 fn native_python_dynamic_binary_errors_match_interpreters() {
     if !gcc_available() || !python_available() {
         return;
