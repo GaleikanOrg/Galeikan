@@ -32,3 +32,5 @@ Typed arithmetic propagates its expected result type into imported Python values
 The eight examples that declare `case.write` now compile and link natively. Four standalone examples have been run against AST and VM with matching output on Windows and Linux. This does **not** mean native case export is implemented: a compiled program rejects `--case` with an explicit error, while AST and VM can write the full case archive. Native case export remains a separate parity gap.
 
 Untyped Python results now support unary `-`, `~`, and `not` in native builds, with runtime type and overflow checks matching AST and VM. Python-provided booleans can control `if`, `while`, and short-circuit `and`/`or` expressions. Skipped operands are not evaluated. Tests compare these paths across AST, VM, saved bundles, and native executables.
+
+An `if` expression can return a Python-provided value in one branch and a compatible Galeikan value in the other. The native compiler boxes the static branch only when it is selected, preserving the result type and branch side effects seen in AST and VM. The parity test covers integers, text, lists, and booleans.

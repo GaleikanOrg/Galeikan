@@ -3798,6 +3798,56 @@ fn native_python_dynamic_binary_matches_interpreters() {
 }
 
 #[test]
+fn native_if_expressions_merge_python_and_galeikan_values() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "helper.py",
+        "def yes():\n    return True\ndef no():\n    return False\ndef number():\n    return 11\ndef word():\n    return 'λ'\ndef values():\n    return [1, 2]\n",
+    );
+    let script = s.write(
+        "mixed-if.gak",
+        "requires { python.exec }\nimport py.helper\nprint if helper.yes() { 7 } else { helper.number() }\nprint if helper.no() { helper.number() } else { 9 }\nprint if helper.yes() { helper.word() } else { \"fallback\" }\nprint if helper.no() { helper.word() } else { \"fallback\" }\nprint if helper.no() { \"fallback\" } else { helper.word() }\nprint if helper.yes() { [1, 2] } else { helper.values() }\nprint if helper.no() { helper.values() } else { [3, 4] }\nprint if helper.no() { helper.yes() } else { false }\n",
+    );
+    let expected = "7\n9\nλ\nfallback\nλ\n[1, 2]\n[3, 4]\nfalse\n".as_bytes();
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
 fn native_python_dynamic_unary_matches_interpreters() {
     if !gcc_available() || !python_available() {
         return;

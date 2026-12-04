@@ -2233,6 +2233,13 @@ impl Codegen {
         self.python_check();
     }
 
+    fn python_box(&mut self, kind: Scalar) -> Result<(), String> {
+        let tag = Self::python_kind(kind)?;
+        writeln!(self.code, "    mov {}, rax\n    mov {}, {tag}\n    call gak_python_box_value", self.arg1(), self.arg0()).unwrap();
+        self.python_check();
+        Ok(())
+    }
+
     fn bool_expr(&mut self, expr: &Expr, scope: &HashMap<String, Binding>) -> Result<Scalar, String> {
         let kind = self.expr(expr, scope)?;
         if kind == Scalar::PythonDynamic {
@@ -2440,9 +2447,7 @@ impl Codegen {
         }
         let mut kind = self.expr_expected(expr, scope, Some(binding.kind))?;
         if binding.kind == Scalar::PythonDynamic && kind != Scalar::PythonDynamic {
-            let tag = Self::python_kind(kind)?;
-            writeln!(self.code, "    mov {}, rax\n    mov {}, {tag}\n    call gak_python_box_value", self.arg1(), self.arg0()).unwrap();
-            self.python_check();
+            self.python_box(kind)?;
             kind = Scalar::PythonDynamic;
         }
         if !binding.kind.accepts(kind) {
@@ -10283,11 +10288,23 @@ impl Codegen {
                 self.code.push_str("    test rax, rax\n");
                 writeln!(self.code, "    jz {else_label}").unwrap();
                 let yes_kind = self.expr(yes, scope)?;
+                let yes_end = self.code.len();
                 writeln!(self.code, "    jmp {end_label}\n{else_label}:").unwrap();
                 let no_kind = self.expr(no, scope)?;
-                let kind = yes_kind
-                    .merge(no_kind)
-                    .ok_or("if branches must have the same native type")?;
+                let kind = if let Some(kind) = yes_kind.merge(no_kind) {
+                    kind
+                } else if yes_kind == Scalar::PythonDynamic {
+                    self.python_box(no_kind)?;
+                    Scalar::PythonDynamic
+                } else if no_kind == Scalar::PythonDynamic {
+                    let generated = self.code.len();
+                    self.python_box(yes_kind)?;
+                    let boxing = self.code.split_off(generated);
+                    self.code.insert_str(yes_end, &boxing);
+                    Scalar::PythonDynamic
+                } else {
+                    return Err("if branches must have the same native type".into());
+                };
                 writeln!(self.code, "{end_label}:").unwrap();
                 Ok(kind)
             }
