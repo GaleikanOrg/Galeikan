@@ -10371,11 +10371,18 @@ impl Codegen {
             }
             ExprKind::Match(subject, arms, default) => {
                 let subject_kind = self.expr(subject, scope)?;
+                let dynamic_subject = subject_kind == Scalar::PythonDynamic;
                 if !matches!(
                     subject_kind,
-                    Scalar::Int | Scalar::UInt | Scalar::Bool | Scalar::Str | Scalar::Bytes
+                    Scalar::Int | Scalar::UInt | Scalar::Bool | Scalar::Str | Scalar::Bytes | Scalar::PythonDynamic
                 ) {
                     return Err("match subject must be i64, u64, bool, str, or bytes".into());
+                }
+                if dynamic_subject {
+                    let valid = self.label();
+                    let invalid = self.label();
+                    let message = self.literal("match subject must be i64, u64, bool, str, or bytes")?;
+                    writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    cmp r10, 1\n    jb {invalid}\n    cmp r10, 5\n    jbe {valid}\n{invalid}:\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{valid}:").unwrap();
                 }
                 let slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
@@ -10383,29 +10390,44 @@ impl Codegen {
                 let mut branch_ends = Vec::with_capacity(arms.len());
                 for (pattern, value) in arms {
                     let next = self.label();
-                    match (subject_kind, pattern) {
+                    let pattern_kind = match pattern {
+                        MatchPattern::Int(_) => Scalar::Int,
+                        MatchPattern::UInt(_) => Scalar::UInt,
+                        MatchPattern::Bool(_) => Scalar::Bool,
+                        MatchPattern::Str(_) => Scalar::Str,
+                        MatchPattern::Bytes(_) => Scalar::Bytes,
+                    };
+                    if dynamic_subject {
+                        let tag = Self::python_kind(pattern_kind)?;
+                        writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    cmp QWORD PTR [r10], {tag}\n    jne {next}", slot * 8).unwrap();
+                    }
+                    match (if dynamic_subject { pattern_kind } else { subject_kind }, pattern) {
                         (Scalar::Int, MatchPattern::Int(number)) => {
-                            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov r11, {number}\n    cmp r10, r11\n    jne {next}", slot * 8).unwrap();
+                            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]", slot * 8).unwrap();
+                            if dynamic_subject { self.code.push_str("    mov r10, QWORD PTR [r10+8]\n"); }
+                            writeln!(self.code, "    mov r11, {number}\n    cmp r10, r11\n    jne {next}").unwrap();
                         }
                         (Scalar::UInt, MatchPattern::UInt(number)) => {
-                            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov r11, {number}\n    cmp r10, r11\n    jne {next}", slot * 8).unwrap();
+                            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]", slot * 8).unwrap();
+                            if dynamic_subject { self.code.push_str("    mov r10, QWORD PTR [r10+8]\n"); }
+                            writeln!(self.code, "    mov r11, {number}\n    cmp r10, r11\n    jne {next}").unwrap();
                         }
                         (Scalar::Bool, MatchPattern::Bool(flag)) => {
-                            writeln!(
-                                self.code,
-                                "    cmp QWORD PTR [rbp-{}], {}\n    jne {next}",
-                                slot * 8,
-                                u8::from(*flag)
-                            )
-                            .unwrap();
+                            writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]", slot * 8).unwrap();
+                            if dynamic_subject { self.code.push_str("    mov r10, QWORD PTR [r10+8]\n"); }
+                            writeln!(self.code, "    cmp r10, {}\n    jne {next}", u8::from(*flag)).unwrap();
                         }
                         (Scalar::Str, MatchPattern::Str(text)) => {
                             let label = self.literal(text)?;
-                            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    lea {}, [rip+{label}]\n    call gak_str_eq\n    test eax, eax\n    jz {next}", self.arg0(), slot * 8, self.arg1()).unwrap();
+                            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]", self.arg0(), slot * 8).unwrap();
+                            if dynamic_subject { writeln!(self.code, "    mov {}, QWORD PTR [{}+8]", self.arg0(), self.arg0()).unwrap(); }
+                            writeln!(self.code, "    lea {}, [rip+{label}]\n    call gak_str_eq\n    test eax, eax\n    jz {next}", self.arg1()).unwrap();
                         }
                         (Scalar::Bytes, MatchPattern::Bytes(bytes)) => {
                             let label = self.literal_bytes(bytes)?;
-                            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    lea {}, [rip+{label}]\n    call gak_str_eq\n    test eax, eax\n    jz {next}", self.arg0(), slot * 8, self.arg1()).unwrap();
+                            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]", self.arg0(), slot * 8).unwrap();
+                            if dynamic_subject { writeln!(self.code, "    mov {}, QWORD PTR [{}+8]", self.arg0(), self.arg0()).unwrap(); }
+                            writeln!(self.code, "    lea {}, [rip+{label}]\n    call gak_str_eq\n    test eax, eax\n    jz {next}", self.arg1()).unwrap();
                         }
                         _ => return Err("match pattern has a different scalar type".into()),
                     }

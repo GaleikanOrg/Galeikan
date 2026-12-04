@@ -367,7 +367,7 @@ Native builds also evaluate unary negation, bitwise not, and boolean not on unty
 
 An `if` expression may mix a Python-provided result with a compatible Galeikan value. In a native executable, the selected static value is boxed as a dynamic Python-compatible result at the branch boundary; this supports documented scalar and flat-list bridge types.
 
-The same branch conversion applies to `match` results. A `match` subject and its literal patterns still require matching static types; Python-provided values can appear in the result expressions.
+The same branch conversion applies to `match` results. A statically typed subject requires patterns of the same scalar type. An untyped Python subject may use `i64`, `u64`, `bool`, `str`, and `bytes` patterns together: a different runtime type skips that arm, and non-scalar subjects fail. Python-provided values can also appear in result expressions. Bytecode bundles built with this rule use GAKB format version 25; older supported bundles remain readable.
 
 List literals can mix untyped Python results with Galeikan values when every runtime element is the same supported scalar type (`i64`, `u64`, `bool`, `str`, or `bytes`). Native builds check the elements at runtime and reject mixed types and nested lists, matching the interpreter and VM.
 

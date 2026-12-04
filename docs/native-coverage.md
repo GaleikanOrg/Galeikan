@@ -35,7 +35,7 @@ Untyped Python results now support unary `-`, `~`, and `not` in native builds, w
 
 An `if` expression can return a Python-provided value in one branch and a compatible Galeikan value in the other. The native compiler boxes the static branch only when it is selected, preserving the result type and branch side effects seen in AST and VM. The parity test covers integers, text, lists, and booleans.
 
-`match` still requires a statically typed subject and same-type literal patterns. Its result branches may mix Python-provided and Galeikan values in native builds; only the selected static branch is boxed. A four-mode test covers selected and skipped arms, the default branch, text, and lists.
+`match` result branches may mix Python-provided and Galeikan values in native builds; only the selected static branch is boxed. Statically typed subjects still require same-type literal patterns. An untyped Python subject can be matched against literals of different scalar types; mismatched patterns are skipped, while a list subject is rejected at runtime. Four-mode tests cover selected and skipped arms, default branches, scalar types, and the non-scalar error.
 
 List literals may now combine untyped Python results and Galeikan scalar values in native builds. Their elements are checked at runtime for one homogeneous scalar type, and nested Python lists are rejected. The result can be indexed, printed, assigned to a compatible typed list, or passed back to Python. AST, VM, bundle, and native tests cover success and type errors.
 

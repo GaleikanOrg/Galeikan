@@ -2079,7 +2079,7 @@ pub fn exec(artifact: &Path, options: RunOptions) -> Result<(), String> {
 
 pub fn inspect_bundle(artifact: &Path) -> Result<String, String> {
     let (_, _, bundle, bytes) = read_bundle(artifact)?;
-    if !(15..=24).contains(&bundle.version) {
+    if !(15..=25).contains(&bundle.version) {
         return Err("unsupported GAKB format version".into());
     }
     Ok(format!(
@@ -2969,7 +2969,7 @@ impl Runtime {
             return Err("project nesting exceeds bundle limit".into());
         }
         Ok(Bundle {
-            version: 24,
+            version: 25,
             root_depth: root_depth as u16,
             entry: self.relative_path(&root.path)?,
             effects,
@@ -2978,7 +2978,7 @@ impl Runtime {
     }
 
     fn load_bundle(&mut self, bundle: Bundle) -> Result<Rc<Module>, String> {
-        if !(15..=24).contains(&bundle.version)
+        if !(15..=25).contains(&bundle.version)
             || bundle.modules.is_empty()
             || bundle.modules.len() > 4096
         {
@@ -4275,7 +4275,7 @@ impl Runtime {
                     let subject_type = self.infer_expr(module, locals, globals, subject)?;
                     if !matches!(
                         subject_type,
-                        Type::Int | Type::UInt | Type::Bool | Type::Str | Type::Bytes
+                        Type::Int | Type::UInt | Type::Bool | Type::Str | Type::Bytes | Type::Any
                     ) {
                         return Err(error(format!(
                         "match subject must be i64, u64, bool, str, or bytes, got {subject_type}"
@@ -4290,7 +4290,7 @@ impl Runtime {
                             MatchPattern::Str(_) => Type::Str,
                             MatchPattern::Bytes(_) => Type::Bytes,
                         };
-                        if subject_type != pattern_type {
+                        if subject_type != Type::Any && subject_type != pattern_type {
                             return Err(error(format!(
                                 "match pattern has type {pattern_type}, expected {subject_type}"
                             )));
@@ -4620,6 +4620,9 @@ impl Runtime {
             }
             ExprKind::Match(subject, arms, default) => {
                 let subject = self.eval(module, locals, subject, depth)?;
+                if !matches!(subject, Value::Int(_) | Value::UInt(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_)) {
+                    return Err("match subject must be i64, u64, bool, str, or bytes".into());
+                }
                 for (pattern, value) in arms {
                     let matches = match (&subject, pattern) {
                         (Value::Int(a), MatchPattern::Int(b)) => a == b,
@@ -4742,6 +4745,25 @@ impl Runtime {
                     let right = stack.pop().ok_or("invalid bytecode stack")?;
                     let left = stack.pop().ok_or("invalid bytecode stack")?;
                     stack.push(apply_binary(left, *op, right)?);
+                }
+                Instruction::EnsureMatchScalar => {
+                    let value = stack.last().ok_or("invalid bytecode stack")?;
+                    if !matches!(value, Value::Int(_) | Value::UInt(_) | Value::Bool(_) | Value::Str(_) | Value::Bytes(_)) {
+                        return Err("match subject must be i64, u64, bool, str, or bytes".into());
+                    }
+                }
+                Instruction::MatchEq => {
+                    let right = stack.pop().ok_or("invalid bytecode stack")?;
+                    let left = stack.pop().ok_or("invalid bytecode stack")?;
+                    let equal = match (left, right) {
+                        (Value::Int(a), Value::Int(b)) => a == b,
+                        (Value::UInt(a), Value::UInt(b)) => a == b,
+                        (Value::Bool(a), Value::Bool(b)) => a == b,
+                        (Value::Str(a), Value::Str(b)) => a == b,
+                        (Value::Bytes(a), Value::Bytes(b)) => a == b,
+                        _ => false,
+                    };
+                    stack.push(Value::Bool(equal));
                 }
                 Instruction::Call(name, count) => {
                     let start = stack

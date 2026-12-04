@@ -36,6 +36,8 @@ pub enum Instruction {
     JumpIfFalse(usize),
     Jump(usize),
     Try,
+    EnsureMatchScalar,
+    MatchEq,
 }
 
 impl Program {
@@ -75,12 +77,13 @@ impl Program {
                 | Instruction::BitNot
                 | Instruction::Not
                 | Instruction::EnsureBool
+                | Instruction::EnsureMatchScalar
                 | Instruction::Try
                 | Instruction::Field(_) => (1, 1),
                 Instruction::Binary(Op::And | Op::Or) => {
                     return Err("logical operators require branch bytecode".into());
                 }
-                Instruction::Binary(_) => (2, 1),
+                Instruction::Binary(_) | Instruction::MatchEq => (2, 1),
                 Instruction::Call(_, count) => (*count, 1),
                 Instruction::MethodCall(_, count) => (count.saturating_add(1), 1),
                 Instruction::MakeList(count) if *count <= 100_000 => (*count, 1),
@@ -252,6 +255,7 @@ fn emit(expr: &Expr, out: &mut Vec<Instruction>) {
         }
         ExprKind::Match(subject, arms, default) => {
             emit(subject, out);
+            out.push(Instruction::EnsureMatchScalar);
             let mut end_jumps = Vec::with_capacity(arms.len());
             for (pattern, value) in arms {
                 out.push(Instruction::Dup);
@@ -262,7 +266,7 @@ fn emit(expr: &Expr, out: &mut Vec<Instruction>) {
                     MatchPattern::Str(value) => Instruction::Str(value.clone()),
                     MatchPattern::Bytes(value) => Instruction::Bytes(value.clone()),
                 });
-                out.push(Instruction::Binary(Op::Eq));
+                out.push(Instruction::MatchEq);
                 let next_jump = out.len();
                 out.push(Instruction::JumpIfFalse(0));
                 out.push(Instruction::Pop);
