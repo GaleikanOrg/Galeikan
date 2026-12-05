@@ -2214,6 +2214,12 @@ impl Codegen {
         }
     }
 
+    fn dynamic_kind(kind: Scalar) -> Result<u64, String> {
+        // Tag 13 exists only inside native dynamic values. The Python worker
+        // protocol remains limited to the types accepted by python_kind.
+        if kind == Scalar::Source { Ok(13) } else { Self::python_kind(kind) }
+    }
+
     fn python_binary_op(op: Op) -> Result<u64, String> {
         match op {
             Op::Add => Ok(1), Op::Sub => Ok(2), Op::Mul => Ok(3),
@@ -2237,7 +2243,7 @@ impl Codegen {
     }
 
     fn python_box(&mut self, kind: Scalar) -> Result<(), String> {
-        let tag = Self::python_kind(kind)?;
+        let tag = Self::dynamic_kind(kind)?;
         writeln!(self.code, "    mov {}, rax\n    mov {}, {tag}\n    call gak_python_box_value", self.arg1(), self.arg0()).unwrap();
         self.python_check();
         Ok(())
@@ -2263,7 +2269,7 @@ impl Codegen {
     }
 
     fn python_unbox_to(&mut self, expected: Scalar, error_target: &str) -> Result<(), String> {
-        let tag = Self::python_kind(expected)?;
+        let tag = Self::dynamic_kind(expected)?;
         let ready = self.label();
         writeln!(self.code, "    cmp QWORD PTR [rax], {tag}\n    je {ready}").unwrap();
         // Python infers an empty list as List<i64>; an empty list is valid for
@@ -2282,7 +2288,7 @@ impl Codegen {
         let done = self.label();
         let end = self.label();
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {done}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
-        if Self::python_kind(expected.scalar()).is_err() {
+        if Self::dynamic_kind(expected.scalar()).is_err() {
             let message = self.literal("Python result does not match the declared Galeikan type")?;
             let target = if return_type { "gak_python_return_type_uncaught" } else { "gak_python_error_dynamic" };
             writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp {target}").unwrap();
@@ -2303,7 +2309,7 @@ impl Codegen {
         let failed = self.label();
         let end = self.label();
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {failed}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
-        if Self::python_kind(value.scalar()).is_err() {
+        if Self::dynamic_kind(value.scalar()).is_err() {
             let message = self.literal("Result success payload cannot be represented in the native bridge")?;
             writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic").unwrap();
         } else {
@@ -2567,6 +2573,7 @@ impl Codegen {
             (4, Scalar::Str), (5, Scalar::Bytes), (6, Scalar::ListInt),
             (7, Scalar::ListUInt), (8, Scalar::ListBool),
             (9, Scalar::ListStr), (10, Scalar::ListBytes),
+            (13, Scalar::Source),
         ] {
             let next = self.label();
             writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    cmp QWORD PTR [r10], {tag}\n    jne {next}\n    mov rax, QWORD PTR [r10+8]", result_slot * 8).unwrap();
@@ -8230,6 +8237,13 @@ impl Codegen {
                     Scalar::Source => self.code.push_str(
                         "    mov r10, QWORD PTR [rax+24]\n    sub r10, QWORD PTR [rax+16]\n    mov rax, r10\n",
                     ),
+                    Scalar::PythonDynamic => {
+                        let source = self.label();
+                        let bytes = self.label();
+                        let done = self.label();
+                        let message = self.literal("binary.size expects bytes or Source")?;
+                        writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    mov rax, QWORD PTR [rax+8]\n    cmp r10, 5\n    je {bytes}\n    cmp r10, 13\n    je {source}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{bytes}:\n    mov rax, QWORD PTR [rax]\n    jmp {done}\n{source}:\n    mov r10, QWORD PTR [rax+24]\n    sub r10, QWORD PTR [rax+16]\n    mov rax, r10\n{done}:").unwrap();
+                    }
                     _ => return Err("binary.size expects bytes or Source".into()),
                 }
                 Ok(Scalar::Int)
@@ -8240,6 +8254,13 @@ impl Codegen {
                         "    mov rdx, QWORD PTR [rax]\n    lea rax, [rax+8]\n    call gak_sha256\n",
                     ),
                     Scalar::Source => self.source_sha256(),
+                    Scalar::PythonDynamic => {
+                        let source = self.label();
+                        let bytes = self.label();
+                        let done = self.label();
+                        let message = self.literal("binary.sha256 expects bytes or Source")?;
+                        writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    mov rax, QWORD PTR [rax+8]\n    cmp r10, 5\n    je {bytes}\n    cmp r10, 13\n    je {source}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{bytes}:\n    mov rdx, QWORD PTR [rax]\n    lea rax, [rax+8]\n    call gak_sha256\n    jmp {done}\n{source}:\n    mov rax, QWORD PTR [rax+40]\n{done}:").unwrap();
+                    }
                     _ => return Err("binary.sha256 expects bytes or Source".into()),
                 }
                 Ok(Scalar::Str)

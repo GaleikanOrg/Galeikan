@@ -764,7 +764,7 @@ static GakPythonResult *gak_py_decode(char *response, size_t size, uint64_t expe
 
 void *gak_python_box_value(uint64_t kind, uint64_t value) {
     gak_python_error = NULL;
-    if (kind < 1 || kind > 10) {
+    if (kind < 1 || (kind > 10 && kind != 13)) {
         gak_py_fail("unsupported Galeikan value for Python binding");
         return NULL;
     }
@@ -922,7 +922,7 @@ void *gak_python_dynamic_length(const GakPythonResult *value) {
         gak_py_fail("invalid dynamic Python value");
         return NULL;
     }
-    if (value->kind != 4 && value->kind != 5 &&
+    if (value->kind != 4 && value->kind != 5 && value->kind != 13 &&
         (value->kind < 6 || value->kind > 10)) {
         gak_py_fail("len expects List, Offsets, Regions, bytes, Source, or str");
         return NULL;
@@ -937,13 +937,19 @@ void *gak_python_dynamic_length(const GakPythonResult *value) {
         result.value = (uint64_t)gak_native_text_length((const uint8_t *)box);
     } else if (value->kind == 5 || (value->kind >= 6 && value->kind <= 10)) {
         result.value = box[0];
+    } else if (value->kind == 13) {
+        if (box[3] < box[2]) {
+            gak_py_fail("invalid dynamic Source");
+            return NULL;
+        }
+        result.value = box[3] - box[2];
     }
     return gak_py_snapshot(&result);
 }
 
 void *gak_python_dynamic_iter_length(const GakPythonResult *value) {
     gak_python_error = NULL;
-    if (!value || (value->kind != 4 && value->kind != 5 &&
+    if (!value || (value->kind != 4 && value->kind != 5 && value->kind != 13 &&
                    (value->kind < 6 || value->kind > 10))) {
         gak_py_fail("for expects a List, Offsets, bytes, Source, str, Disassembly, or Regions");
         return NULL;
@@ -981,7 +987,7 @@ void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
         gak_py_fail("invalid dynamic Python value");
         return NULL;
     }
-    if (value->kind != 4 && value->kind != 5 &&
+    if (value->kind != 4 && value->kind != 5 && value->kind != 13 &&
         (value->kind < 6 || value->kind > 10)) {
         gak_py_fail("indexing expects List, Offsets, Regions, bytes, Source, or str");
         return NULL;
@@ -1006,6 +1012,18 @@ void *gak_python_dynamic_index(const GakPythonResult *value, int64_t index) {
         }
         result.kind = 1;
         result.value = ((const uint8_t *)box)[(uint64_t)index + 8];
+    } else if (value->kind == 13) {
+        if (box[3] < box[2] || index < 0 || (uint64_t)index >= box[3] - box[2] || !box[0]) {
+            gak_py_fail("Source index out of range");
+            return NULL;
+        }
+        const uint64_t *backing = (const uint64_t *)(uintptr_t)box[0];
+        if (box[2] > backing[0] || (uint64_t)index >= backing[0] - box[2]) {
+            gak_py_fail("Source index out of range");
+            return NULL;
+        }
+        result.kind = 1;
+        result.value = ((const uint8_t *)backing)[8 + box[2] + (uint64_t)index];
     } else if (value->kind == 4) {
         uint64_t bounds[2];
         if (!gak_native_text_slice_bounds((const uint8_t *)box, index, 1, bounds)) {
