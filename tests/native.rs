@@ -1475,6 +1475,77 @@ fn process_region_delta_accepts_a_snapshot_across_engines() {
 }
 
 #[test]
+fn process_references_accept_python_values_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "memory_values.py",
+        "zero = 0\nname = 'entry'\nsteps = []\ndef identity(value):\n    return value\n",
+    );
+    let script = s.write(
+        "dynamic-memory.gak",
+        "requires { python.exec, process.inspect }\nimport py.memory_values\nimport std.process\nlet regions = process.readable_regions(memory_values.identity(process.self_pid()))\nlet region = process.at(regions, memory_values.zero)\nlet base = process.start_u64(region)\nlet key = process.reference(region, memory_values.identity(base))\nlet named = process.named_ref(region, memory_values.name, memory_values.identity(base))\nlet first = process.read_pointer_u64(region, memory_values.zero)\nprint process.resolve(region, memory_values.identity(key)) == base\nprint process.resolve_named_ref(region, memory_values.name, memory_values.identity(named)) == base\nprint process.advance_ref(region, memory_values.identity(key), memory_values.zero) == key\nprint process.advance_named_ref(region, memory_values.name, memory_values.identity(named), memory_values.zero) == named\nprint process.address_u64(region, memory_values.zero) == base\nprint process.offset_u64(region, memory_values.identity(base)) == 0\nprint process.start_u64(process.locate_u64(regions, memory_values.identity(base))) == base\nprint process.pointer_chain_u64(regions, memory_values.identity(base), memory_values.zero)[0] == base\nprint process.pointer_path_u64(regions, memory_values.identity(base), memory_values.steps)[0] == base\nprint first == first\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let expected = b"true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-process", "self"])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec").arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, expected, "bundle");
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn process_references_reject_wrong_python_types_before_use() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("bad_reference.py", "name = 7\n");
+    let script = s.write(
+        "bad-reference.gak",
+        "requires { python.exec, process.inspect }\nimport py.bad_reference\nimport std.process\nlet region = process.readable_regions(process.self_pid())[0]\nprint process.named_ref(region, bad_reference.name, process.start_u64(region))\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-process", "self"])
+            .output().unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("string expected"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(!native.status.success(), "native");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("Python result does not match the declared Galeikan type"), "native: {}", String::from_utf8_lossy(&native.stderr));
+}
+
+#[test]
 fn process_references_advance_within_region_across_engines() {
     let s = Sandbox::new();
     let script = s.write(

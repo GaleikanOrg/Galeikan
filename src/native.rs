@@ -4729,7 +4729,7 @@ impl Codegen {
                 | "executable" | "parent_pid",
                 [pid],
             ) => {
-                if self.expr(pid, scope)? != Scalar::Int {
+                if self.expr_expected(pid, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err(format!("process.{name} pid must be i64"));
                 }
                 if matches!(
@@ -4829,7 +4829,7 @@ impl Codegen {
                 } else {
                     Scalar::Int
                 };
-                if self.expr(index, scope)? != expected {
+                if self.expr_expected(index, scope, Some(expected))? != expected {
                     return Err(format!("process.{name} index/address has the wrong type"));
                 }
                 writeln!(
@@ -4912,7 +4912,7 @@ impl Codegen {
                 } else {
                     Scalar::Int
                 };
-                if self.expr(value, scope)? != expected {
+                if self.expr_expected(value, scope, Some(expected))? != expected {
                     return Err(format!("process.{name} value has the wrong type"));
                 }
                 writeln!(
@@ -4962,7 +4962,7 @@ impl Codegen {
                 } else {
                     Scalar::Str
                 };
-                if self.expr(value, scope)? != expected {
+                if self.expr_expected(value, scope, Some(expected))? != expected {
                     return Err(format!("process.{name} value has the wrong type"));
                 }
                 writeln!(
@@ -4997,13 +4997,13 @@ impl Codegen {
                 }
                 let region_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", region_slot * 8).unwrap();
-                if self.expr(alias, scope)? != Scalar::Str {
+                if self.expr_expected(alias, scope, Some(Scalar::Str))? != Scalar::Str {
                     return Err(format!("process.{name} name must be str"));
                 }
                 let alias_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", alias_slot * 8).unwrap();
                 let expected = if name == "named_ref" { Scalar::UInt } else { Scalar::Str };
-                if self.expr(value, scope)? != expected {
+                if self.expr_expected(value, scope, Some(expected))? != expected {
                     return Err(format!("process.{name} value has the wrong type"));
                 }
                 let target = if name == "named_ref" {
@@ -5032,7 +5032,7 @@ impl Codegen {
                     region_slot * 8
                 )
                 .unwrap();
-                if self.expr(reference, scope)? != Scalar::Str {
+                if self.expr_expected(reference, scope, Some(Scalar::Str))? != Scalar::Str {
                     return Err("process.advance_ref expects Region, str, i64".into());
                 }
                 let reference_slot = self.reserve_slot()?;
@@ -5042,7 +5042,7 @@ impl Codegen {
                     reference_slot * 8
                 )
                 .unwrap();
-                if self.expr(delta, scope)? != Scalar::Int {
+                if self.expr_expected(delta, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err("process.advance_ref expects Region, str, i64".into());
                 }
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_region_advance_ref", self.arg0(), region_slot * 8, self.arg1(), reference_slot * 8, self.arg2()).unwrap();
@@ -5057,14 +5057,14 @@ impl Codegen {
                     (alias, Scalar::Str),
                     (reference, Scalar::Str),
                 ] {
-                    if self.expr(expression, scope)? != expected {
+                    if self.expr_expected(expression, scope, Some(expected))? != expected {
                         return Err("process.advance_named_ref expects Region, str, str, i64".into());
                     }
                     let slot = self.reserve_slot()?;
                     writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
                     slots.push(slot);
                 }
-                if self.expr(delta, scope)? != Scalar::Int {
+                if self.expr_expected(delta, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err("process.advance_named_ref expects Region, str, str, i64".into());
                 }
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_region_advance_named_ref", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8, self.arg3()).unwrap();
@@ -5078,7 +5078,7 @@ impl Codegen {
                 }
                 let region_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", region_slot * 8).unwrap();
-                if self.expr(offset, scope)? != Scalar::Int {
+                if self.expr_expected(offset, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err(format!("process.{name} expects Region, i64"));
                 }
                 let ready = self.label();
@@ -5097,7 +5097,11 @@ impl Codegen {
                 let expected = [Scalar::Regions, Scalar::UInt, if path { Scalar::ListInt } else { Scalar::Int }];
                 let mut slots = Vec::with_capacity(3);
                 for (index, (argument, kind)) in arguments.into_iter().zip(expected).enumerate() {
-                    let actual = self.expr(argument, scope)?;
+                    let actual = if index == 0 {
+                        self.expr(argument, scope)?
+                    } else {
+                        self.expr_expected(argument, scope, Some(kind))?
+                    };
                     if actual != kind && !(path && index == 2 && actual == Scalar::ListEmpty) {
                         return Err(if path {
                             format!("process.{name} expects Regions, u64, List<i64>")
