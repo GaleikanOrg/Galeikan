@@ -7479,7 +7479,7 @@ impl Codegen {
         max_width: Option<usize>,
         scope: &HashMap<String, Binding>,
     ) -> Result<NativeHunt, String> {
-        if self.expr(source, scope)? != Scalar::Source {
+        if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
             return Err("hunt expects Source".into());
         }
         let source_slot = self.reserve_slot()?;
@@ -7568,7 +7568,7 @@ impl Codegen {
                 "unknown native lab function or wrong arguments: {name}"
             ));
         }
-        if self.expr(&args[0], scope)? != Scalar::Source {
+        if self.expr_expected(&args[0], scope, Some(Scalar::Source))? != Scalar::Source {
             return Err("lab.mutate expects Source".into());
         }
         let source_slot = self.reserve_slot()?;
@@ -7721,7 +7721,7 @@ impl Codegen {
             return Ok(Scalar::Bytes);
         }
         if name == "ret_gadget_starts" && args.len() == 3 {
-            if self.expr(&args[0], scope)? != Scalar::Source {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Source))? != Scalar::Source {
                 return Err("asm.ret_gadget_starts expects Source".into());
             }
             let source_slot = self.reserve_slot()?;
@@ -7739,7 +7739,7 @@ impl Codegen {
             return Ok(Scalar::Offsets);
         }
         if matches!(name, "reachable" | "function_reachable" | "linear_source") && args.len() == 5 {
-            if self.expr(&args[0], scope)? != Scalar::Source {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Source))? != Scalar::Source {
                 return Err(format!("asm.{name} expects Source"));
             }
             let source_slot = self.reserve_slot()?;
@@ -7941,7 +7941,7 @@ impl Codegen {
             if name == "decode_u64" && args.len() != 4 {
                 return Err("asm.decode_u64 expects four arguments".into());
             }
-            if self.expr(&args[0], scope)? != Scalar::Source {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Source))? != Scalar::Source {
                 return Err(format!("asm.{name} expects Source"));
             }
             let source_slot = self.reserve_slot()?;

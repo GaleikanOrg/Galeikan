@@ -4491,6 +4491,78 @@ print formats.pcap_link_type_u64(capture)
 }
 
 #[test]
+fn native_research_tools_accept_dynamic_source_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def seven():\n    return 7\n");
+    let script = s.write("dynamic-research.gak", r#"requires { python.exec }
+import py.helper
+import std.result
+import std.binary
+import std.asm
+import std.lab
+fn source() -> Result<Source> = result.ok(binary.snapshot(binary.from_hex("90 c3")))
+let code = result.recover(if true { source() } else { result.ok(helper.seven()) }, binary.snapshot(binary.from_hex("41")))
+let instruction = asm.decode(code, 0, 64)
+let decoded = asm.linear_source(code, 0, 0x1000u64, 64, 2)
+let hits = binary.hunt(code, binary.from_hex("c3"))
+let variants = lab.mutate(code, 0, 1, "bitflip", 1)
+print asm.mnemonic(instruction)
+print asm.count(decoded)
+print len(hits)
+print len(variants)
+"#);
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(expected) = &reference {
+            assert_eq!(&output.stdout, expected, "{engine}");
+        } else {
+            reference = Some(output.stdout);
+        }
+    }
+    let built_bundle = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "{}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(galeikan)
+        .arg("exec").arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, reference.as_ref().unwrap().as_slice());
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
+
+    let bad = s.write("dynamic-research-type.gak", "requires { python.exec }\nimport py.helper\nimport std.asm\nlet value = helper.seven()\nprint asm.decode(value, 0, 64)\n");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run").arg(&bad)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output().unwrap();
+        assert!(!output.status.success(), "{engine} accepted integer as Source");
+    }
+    let built = s.compile(&bad);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(!native.status.success(), "native accepted integer as Source");
+}
+
+#[test]
 fn native_python_values_initialize_typed_record_fields() {
     if !gcc_available() || !python_available() {
         return;
