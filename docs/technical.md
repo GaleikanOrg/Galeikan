@@ -379,4 +379,6 @@ When `if` or `match` returns `Result` values from both Python and Galeikan branc
 
 The same conversion applies when reassigning a mutable Python-backed `Result` variable to a Galeikan `result.ok` value. An untyped `Result` variable may hold different bridge-supported success payload types over time; `result.fail` retains its error message. Typed function returns and `?` propagation can consume mixed branches when their declared type matches the selected payload.
 
+For `var outcome = result.fail("reason")`, the native compiler keeps the unannotated `Result` open to later supported scalar and flat-list success values. This uses the bridge's internal value representation without executing Python or requiring `--allow-python`. A failed `Result` may be returned or assigned as a typed `Result<T>` even when `T` is outside the bridge's value set; a successful value of the wrong type fails at that boundary.
+
 Struct and class constructors check Python-provided values against the declared field types. For a direct Python call, native compilation requests the expected field type from the bridge; a value stored in an untyped binding is checked when passed to the constructor. A mismatched value stops execution rather than placing an invalid payload in the object.

@@ -4199,6 +4199,79 @@ fn native_python_results_merge_with_typed_results_in_branches() {
 }
 
 #[test]
+fn native_untyped_mutable_result_can_gain_a_success_type() {
+    if !gcc_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    let script = s.write(
+        "mutable-result.gak",
+        "import std.result\nfn failed_source() -> Result<Source> {\n    var outcome = result.fail(\"source\")\n    return outcome\n}\nfn failed_source_local() -> Result<Source> {\n    var outcome = result.fail(\"local\")\n    let typed: Result<Source> = outcome\n    return typed\n}\nvar outcome = result.fail(\"first\")\nprint result.message(failed_source())\nprint result.message(failed_source_local())\nprint result.message(outcome)\noutcome = result.ok(8)\nprint result.recover(outcome, 0)\noutcome = result.ok(\"text\")\nprint result.recover(outcome, \"fallback\")\noutcome = result.ok([1, 2])\nprint result.recover(outcome, [0])\noutcome = result.fail(\"last\")\nprint result.message(outcome)\n",
+    );
+    let expected = b"source\nlocal\nfirst\n8\ntext\n[1, 2]\nlast\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+
+    let bad = s.write(
+        "mutable-result-wrong-return.gak",
+        "import std.result\nfn wrong() -> Result<Source> {\n    var outcome = result.fail(\"first\")\n    outcome = result.ok(8)\n    return outcome\n}\nprint wrong()\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&bad)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine} accepted Result<i64> as Result<Source>");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(bad.with_extension("gakb"))
+        .output()
+        .unwrap();
+    assert!(!executed.status.success(), "bundle accepted Result<i64> as Result<Source>");
+    let built = s.compile(&bad);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable).output().unwrap();
+    assert!(!native.status.success(), "native accepted Result<i64> as Result<Source>");
+}
+
+#[test]
 fn native_python_values_initialize_typed_record_fields() {
     if !gcc_available() || !python_available() {
         return;

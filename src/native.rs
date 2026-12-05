@@ -2282,7 +2282,11 @@ impl Codegen {
         let done = self.label();
         let end = self.label();
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {done}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
-        if return_type {
+        if Self::python_kind(expected.scalar()).is_err() {
+            let message = self.literal("Python result does not match the declared Galeikan type")?;
+            let target = if return_type { "gak_python_return_type_uncaught" } else { "gak_python_error_dynamic" };
+            writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp {target}").unwrap();
+        } else if return_type {
             self.python_return_unbox(expected.scalar())?;
         } else {
             self.python_unbox(expected.scalar())?;
@@ -2464,6 +2468,12 @@ impl Codegen {
                 return Err(format!("binding {name} expects {annotation}"));
             }
             kind = expected;
+        }
+        if mutable && expected.is_none() && kind == Scalar::Result(None) {
+            // A failed Result has no success type yet. Keep an untyped mutable
+            // binding open to later bridge-compatible success payloads.
+            kind = Scalar::Result(Some(ResultValue::PythonDynamic));
+            self.uses_python = true;
         }
         let slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", slot * 8).unwrap();
