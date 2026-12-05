@@ -377,4 +377,6 @@ Native `result.ok` can wrap an untyped Python scalar or supported flat list, and
 
 When `if` or `match` returns `Result` values from both Python and Galeikan branches, native execution converts the selected static success payload to the bridge representation. An error branch retains its original message. This applies to bridge-supported scalar values and flat lists; it does not make arbitrary native objects transferable to Python.
 
+The same conversion applies when reassigning a mutable Python-backed `Result` variable to a compatible Galeikan `result.ok` value. `result.fail` retains its error message. Typed function returns and `?` propagation can consume these mixed branches.
+
 Struct and class constructors check Python-provided values against the declared field types. For a direct Python call, native compilation requests the expected field type from the bridge; a value stored in an untyped binding is checked when passed to the constructor. A mismatched value stops execution rather than placing an invalid payload in the object.

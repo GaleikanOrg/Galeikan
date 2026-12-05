@@ -2491,6 +2491,12 @@ impl Codegen {
             return Err(format!("cannot assign to immutable binding {name}"));
         }
         let mut kind = self.expr_expected(expr, scope, Some(binding.kind))?;
+        if let (Scalar::Result(Some(ResultValue::PythonDynamic)), Scalar::Result(Some(value))) = (binding.kind, kind) {
+            if value != ResultValue::PythonDynamic {
+                self.python_result_box(value)?;
+                kind = Scalar::Result(Some(ResultValue::PythonDynamic));
+            }
+        }
         if binding.kind == Scalar::PythonDynamic && kind != Scalar::PythonDynamic {
             self.python_box(kind)?;
             kind = Scalar::PythonDynamic;
