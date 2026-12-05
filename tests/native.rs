@@ -1787,6 +1787,78 @@ fn checked_integer_conversions_match_all_engines() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn raw_syscall_accepts_python_number_and_argument_list_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "syscall_values.py",
+        "number = 39\nempty = []\ndef one(value):\n    return [value]\n",
+    );
+    let script = s.write(
+        "dynamic-syscall.gak",
+        "requires { syscall.raw, python.exec }\nimport py.syscall_values\nfrom std.syscall import call\nfrom std.process import self_pid\nprint call(syscall_values.number, syscall_values.empty) == self_pid()\nprint call(121, syscall_values.one(u64(self_pid()))) == call(121, [u64(self_pid())])\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-syscall"])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"true\ntrue\n", "{engine}");
+    }
+    let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec").arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command(), "--allow-syscall"])
+        .output().unwrap();
+    assert!(bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, b"true\ntrue\n", "bundle");
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-syscall"])
+        .output().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, b"true\ntrue\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn raw_syscall_rejects_non_numeric_python_arguments() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("bad_syscall.py", "arguments = ['not a number']\n");
+    let script = s.write(
+        "bad-syscall.gak",
+        "requires { syscall.raw, python.exec }\nimport py.bad_syscall\nfrom std.syscall import call\nprint call(39, bad_syscall.arguments)\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-syscall"])
+            .output().unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("syscall.call arguments must be i64 or u64"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-syscall"])
+        .output().unwrap();
+    assert!(!native.status.success(), "native");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("syscall.call arguments must be List<i64> or List<u64>"), "native: {}", String::from_utf8_lossy(&native.stderr));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn raw_syscall_requires_effect_and_grant_across_engines() {
     let s = Sandbox::new();
     let galeikan = env!("CARGO_BIN_EXE_galeikan");

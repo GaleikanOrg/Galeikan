@@ -353,6 +353,8 @@ Network arguments may come directly from a local `py.*` module in AST, VM, and n
 | `cli.count`, `cli.arg`, `cli.int` | Count and read program arguments, including checked `i64` parsing. |
 | `syscall.call` | Invoke a Linux x86-64 system call after `--allow-syscall`; this bypasses the safety expectations of ordinary built-ins and is for controlled local experiments only. |
 
+On Linux x86-64, `syscall.call` accepts a Python-provided `i64` syscall number and a Python-provided homogeneous `List<i64>` or `List<u64>` of up to six arguments in AST, VM, and native execution. The native compiler checks the list type before invoking the syscall. The source must declare both `syscall.raw` and `python.exec` when Python is used, and execution requires both `--allow-syscall` and `--allow-python`.
+
 ## Effects and grants reference
 
 | Source effect | CLI grant | Scope and limit |

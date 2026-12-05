@@ -4692,7 +4692,7 @@ impl Codegen {
         let ("call", [number, arguments]) = (name, args) else {
             return Err(format!("unknown native syscall function {name}"));
         };
-        if self.expr(number, scope)? != Scalar::Int {
+        if self.expr_expected(number, scope, Some(Scalar::Int))? != Scalar::Int {
             return Err("syscall.call number must be i64".into());
         }
         let number_slot = self.reserve_slot()?;
@@ -4703,7 +4703,11 @@ impl Codegen {
         )
         .unwrap();
         let kind = self.expr(arguments, scope)?;
-        if !matches!(kind, Scalar::ListInt | Scalar::ListUInt | Scalar::ListEmpty) {
+        if kind == Scalar::PythonDynamic {
+            let ready = self.label();
+            let message = self.literal("syscall.call arguments must be List<i64> or List<u64>")?;
+            writeln!(self.code, "    cmp QWORD PTR [rax], 6\n    je {ready}\n    cmp QWORD PTR [rax], 7\n    je {ready}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{ready}:\n    mov rax, QWORD PTR [rax+8]").unwrap();
+        } else if !matches!(kind, Scalar::ListInt | Scalar::ListUInt | Scalar::ListEmpty) {
             return Err("syscall.call arguments must be List<i64> or List<u64>".into());
         }
         self.uses_process = true;
