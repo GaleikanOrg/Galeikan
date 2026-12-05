@@ -377,6 +377,8 @@ Native `result.ok` can wrap an untyped Python scalar or supported flat list, and
 
 When `if` or `match` returns `Result` values from both Python and Galeikan branches, native execution converts the selected static success payload to the bridge representation. An error branch retains its original message. This applies to bridge-supported scalar values and flat lists; it does not make arbitrary native objects transferable to Python.
 
+For example, a failed `Result<Source>` may share an `if` or `match` expression with a Python-backed `Result` and keep its error message. If that native branch instead succeeds with a `Source`, the current dynamic result bridge reports that the payload is not representable. Keep successful `Source` results statically typed until native dynamic results support them.
+
 The same conversion applies when reassigning a mutable Python-backed `Result` variable to a Galeikan `result.ok` value. An untyped `Result` variable may hold different bridge-supported success payload types over time; `result.fail` retains its error message. Typed function returns and `?` propagation can consume mixed branches when their declared type matches the selected payload.
 
 For `var outcome = result.fail("reason")`, the native compiler keeps the unannotated `Result` open to later supported scalar and flat-list success values. This uses the bridge's internal value representation without executing Python or requiring `--allow-python`. A failed `Result` may be returned or assigned as a typed `Result<T>` even when `T` is outside the bridge's value set; a successful value of the wrong type fails at that boundary.

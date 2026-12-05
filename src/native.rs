@@ -2303,8 +2303,13 @@ impl Codegen {
         let failed = self.label();
         let end = self.label();
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {failed}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
-        self.python_box(value.scalar())?;
-        self.code.push_str("    xor edx, edx\n    call gak_alloc_result\n");
+        if Self::python_kind(value.scalar()).is_err() {
+            let message = self.literal("Result success payload cannot be represented in the native bridge")?;
+            writeln!(self.code, "    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic").unwrap();
+        } else {
+            self.python_box(value.scalar())?;
+            self.code.push_str("    xor edx, edx\n    call gak_alloc_result\n");
+        }
         writeln!(self.code, "    jmp {end}\n{failed}:\n    mov rax, QWORD PTR [rbp-{}]\n{end}:", slot * 8).unwrap();
         Ok(())
     }

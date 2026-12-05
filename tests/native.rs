@@ -4272,6 +4272,67 @@ fn native_untyped_mutable_result_can_gain_a_success_type() {
 }
 
 #[test]
+fn native_failed_non_bridge_results_merge_with_python_results() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def seven():\n    return 7\n");
+    let script = s.write(
+        "python-source-result-branches.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.result\nfn failed_source() -> Result<Source> = result.fail(\"source\")\nlet from_if = if false { result.ok(helper.seven()) } else { failed_source() }\nlet from_match = match 1 { 1 => failed_source(), _ => result.ok(helper.seven()) }\nprint result.message(from_if)\nprint result.message(from_match)\n",
+    );
+    let expected = b"source\nsource\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+
+    let unsupported = s.write(
+        "python-source-result-success.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.result\nimport std.binary\nfn source() -> Result<Source> = result.ok(binary.snapshot(binary.from_hex(\"41\")))\nlet value = if false { result.ok(helper.seven()) } else { source() }\nprint value\n",
+    );
+    let built = s.compile(&unsupported);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!native.status.success(), "unsupported dynamic Source payload was accepted");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("Result success payload cannot be represented in the native bridge"));
+}
+
+#[test]
 fn native_python_values_initialize_typed_record_fields() {
     if !gcc_available() || !python_available() {
         return;
