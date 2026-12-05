@@ -1517,6 +1517,77 @@ fn process_references_accept_python_values_across_engines() {
 }
 
 #[test]
+fn process_searches_accept_python_patterns_and_limits_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write(
+        "search_values.py",
+        "zero = 0\nlimit = 8\ndef identity(value):\n    return value\ndef hex_pattern(value):\n    return 'hex:' + value\n",
+    );
+    let script = s.write(
+        "dynamic-process-search.gak",
+        "requires { python.exec, process.inspect }\nimport py.search_values\nimport std.process\nfrom std.binary import extract\nfrom std.bytes import to_hex\nlet regions = process.readable_regions(process.self_pid())\nlet region = regions[0]\nlet data = extract(process.snapshot_region(region, 0, 8), 0, 8)\nlet target = process.read_pointer_u64(region, 0)\nlet bytes_hits = process.hunt_region(region, search_values.identity(data), search_values.zero, search_values.limit)\nlet text_hits = process.hunt_region(region, search_values.hex_pattern(to_hex(data)), search_values.zero, search_values.limit)\nlet region_hits = process.hunt_regions(regions[:1], search_values.identity(data), search_values.limit, search_values.limit)\nlet refs = process.pointer_refs_u64(region, search_values.identity(target), search_values.zero, search_values.limit)\nlet region_refs = process.pointer_refs_regions_u64(regions[:1], search_values.identity(target), search_values.limit, search_values.limit)\nprint len(bytes_hits) == 1\nprint bytes_hits[0] == 0\nprint len(text_hits) == 1\nprint text_hits[0] == 0\nprint len(region_hits) == 1\nprint region_hits[0] == process.start_u64(region)\nprint len(refs) == 1\nprint refs[0] == 0\nprint len(region_refs) == 1\nprint region_refs[0] == process.start_u64(region)\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let expected = b"true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-process", "self"])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec").arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(bundle.status.success(), "bundle: {}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, expected, "bundle");
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn process_search_rejects_non_pattern_python_values() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("bad_search.py", "pattern = 7\n");
+    let script = s.write(
+        "bad-process-search.gak",
+        "requires { python.exec, process.inspect }\nimport py.bad_search\nimport std.process\nlet region = process.readable_regions(process.self_pid())[0]\nprint process.hunt_region(region, bad_search.pattern, 0, 8)\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-process", "self"])
+            .output().unwrap();
+        assert!(!output.status.success(), "{engine}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("process.hunt_region pattern must be bytes or str"), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(!native.status.success(), "native");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("process.hunt_region pattern must be bytes or str"), "native: {}", String::from_utf8_lossy(&native.stderr));
+}
+
+#[test]
 fn process_references_reject_wrong_python_types_before_use() {
     if !gcc_available() || !python_available() {
         return;

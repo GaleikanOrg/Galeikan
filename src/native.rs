@@ -5138,13 +5138,27 @@ impl Codegen {
                 ];
                 let mut slots = Vec::with_capacity(4);
                 let mut text_pattern = false;
+                let mut dynamic_text_slot = None;
                 for (index, (argument, kind)) in args.iter().zip(expected).enumerate() {
-                    let actual = self.expr(argument, scope)?;
+                    let actual = if index == 1 && !pointer_refs {
+                        self.expr(argument, scope)?
+                    } else {
+                        self.expr_expected(argument, scope, Some(kind))?
+                    };
                     if index == 1 && !pointer_refs {
-                        if !matches!(actual, Scalar::Bytes | Scalar::Str) {
+                        if !matches!(actual, Scalar::Bytes | Scalar::Str | Scalar::PythonDynamic) {
                             return Err(format!("process.{name} pattern must be bytes or str"));
                         }
                         text_pattern = actual == Scalar::Str;
+                        if actual == Scalar::PythonDynamic {
+                            let slot = self.reserve_slot()?;
+                            let bytes = self.label();
+                            let text = self.label();
+                            let ready = self.label();
+                            let message = self.literal(&format!("process.{name} pattern must be bytes or str"))?;
+                            writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    mov rax, QWORD PTR [rax+8]\n    cmp r10, 5\n    je {bytes}\n    cmp r10, 4\n    je {text}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{bytes}:\n    mov QWORD PTR [rbp-{}], 0\n    jmp {ready}\n{text}:\n    mov QWORD PTR [rbp-{}], 1\n{ready}:", slot * 8, slot * 8).unwrap();
+                            dynamic_text_slot = Some(slot);
+                        }
                     } else if actual != kind {
                         return Err(if matches!(name, "pointer_refs_regions_u32" | "pointer_refs_regions_u64") {
                             format!("process.{name} expects Regions, u64, i64, i64")
@@ -5177,7 +5191,19 @@ impl Codegen {
                 } else {
                     "gak_native_process_hunt_region"
                 };
-                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    call {target}", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8, self.arg3(), slots[3] * 8).unwrap();
+                writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]", self.arg0(), slots[0] * 8, self.arg1(), slots[1] * 8, self.arg2(), slots[2] * 8, self.arg3(), slots[3] * 8).unwrap();
+                if let Some(slot) = dynamic_text_slot {
+                    let bytes = self.label();
+                    let ready = self.label();
+                    let text_target = if name == "hunt_regions" {
+                        "gak_native_process_hunt_regions_text"
+                    } else {
+                        "gak_native_process_hunt_region_text"
+                    };
+                    writeln!(self.code, "    cmp QWORD PTR [rbp-{}], 0\n    je {bytes}\n    call {text_target}\n    jmp {ready}\n{bytes}:\n    call {target}\n{ready}:", slot * 8).unwrap();
+                } else {
+                    writeln!(self.code, "    call {target}").unwrap();
+                }
                 self.process_checked_result();
                 self.uses_process = true;
                 Ok(if regions_refs { Scalar::ListUInt } else { Scalar::Offsets })
