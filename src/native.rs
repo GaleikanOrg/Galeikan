@@ -8087,10 +8087,26 @@ impl Codegen {
         }
         let path_slot = self.reserve_slot()?;
         writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", path_slot * 8).unwrap();
-        let expected = if name == "write_text" { Scalar::Str } else { Scalar::Bytes };
-        let kind = match (name, self.expr_expected(data, scope, Some(expected))?) {
+        let value_kind = if name == "write_text" {
+            self.expr_expected(data, scope, Some(Scalar::Str))?
+        } else {
+            self.expr(data, scope)?
+        };
+        let dynamic_kind_slot = if value_kind == Scalar::PythonDynamic && name == "write" {
+            let slot = self.reserve_slot()?;
+            let bytes = self.label();
+            let source = self.label();
+            let ready = self.label();
+            self.branch_dynamic_bytes_or_source("file.write", &bytes, &source)?;
+            writeln!(self.code, "{bytes}:\n    mov QWORD PTR [rbp-{}], 0\n    jmp {ready}\n{source}:\n    mov QWORD PTR [rbp-{}], 1\n{ready}:", slot * 8, slot * 8).unwrap();
+            Some(slot)
+        } else {
+            None
+        };
+        let kind = match (name, value_kind) {
             ("write", Scalar::Bytes) => 0,
             ("write", Scalar::Source) => 1,
+            ("write", Scalar::PythonDynamic) => 0,
             ("write_text", Scalar::Str) => 2,
             ("write_text", _) => return Err("file.write_text data must be str".into()),
             _ => return Err("file.write data must be bytes or Source".into()),
@@ -8101,21 +8117,24 @@ impl Codegen {
             .to_owned();
         let base = self.literal(&module_dir)?;
         let ready = self.label();
+        let kind_operand = dynamic_kind_slot
+            .map(|slot| format!("QWORD PTR [rbp-{}]", slot * 8))
+            .unwrap_or_else(|| kind.to_string());
         writeln!(self.code,
-            "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {kind}\n    lea {}, [rip+{base}]\n    call gak_native_write_file\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_file_error]\n    jmp gak_analyze_error_dynamic\n{ready}:",
+            "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {kind_operand}\n    lea {}, [rip+{base}]\n    call gak_native_write_file\n    cmp rax, -1\n    jne {ready}\n    mov rax, QWORD PTR [rip+gak_file_error]\n    jmp gak_analyze_error_dynamic\n{ready}:",
             self.arg0(), path_slot * 8, self.arg1(), self.arg2(), self.arg3()
         ).unwrap();
         self.uses_file_read = true;
         Ok(Scalar::Int)
     }
 
-    fn branch_dynamic_binary_data(
+    fn branch_dynamic_bytes_or_source(
         &mut self,
-        name: &str,
+        operation: &str,
         bytes: &str,
         source: &str,
     ) -> Result<(), String> {
-        let message = self.literal(&format!("binary.{name} expects bytes or Source"))?;
+        let message = self.literal(&format!("{operation} expects bytes or Source"))?;
         writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    mov rax, QWORD PTR [rax+8]\n    cmp r10, 5\n    je {bytes}\n    cmp r10, 13\n    je {source}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic").unwrap();
         Ok(())
     }
@@ -8302,7 +8321,7 @@ impl Codegen {
                         let bytes = self.label();
                         let source = self.label();
                         let done = self.label();
-                        self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                        self.branch_dynamic_bytes_or_source(&format!("binary.{name}"), &bytes, &source)?;
                         writeln!(self.code, "{bytes}:\n    mov rdx, QWORD PTR [rax]\n    lea rax, [rax+8]\n    call gak_crc32\n    jmp {done}\n{source}:\n    mov rdx, QWORD PTR [rax+24]\n    sub rdx, QWORD PTR [rax+16]\n    mov r10, QWORD PTR [rax+16]\n    mov rax, QWORD PTR [rax]\n    lea rax, [rax+r10+8]\n    call gak_crc32\n{done}:").unwrap();
                     }
                     _ => return Err("binary.crc32 expects bytes or Source".into()),
@@ -8325,7 +8344,7 @@ impl Codegen {
                         let source = self.label();
                         let ready = self.label();
                         writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", data_slot * 8).unwrap();
-                        self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                        self.branch_dynamic_bytes_or_source(&format!("binary.{name}"), &bytes, &source)?;
                         writeln!(self.code, "{bytes}:\n    mov r11, QWORD PTR [rax]\n    lea r10, [rax+8]\n    jmp {ready}\n{source}:\n    mov r11, QWORD PTR [rax+24]\n    sub r11, QWORD PTR [rax+16]\n    mov r10, QWORD PTR [rax]\n    add r10, QWORD PTR [rax+16]\n    add r10, 8\n{ready}:").unwrap();
                     }
                     _ => return Err("binary.histogram expects bytes or Source".into()),
@@ -9025,7 +9044,7 @@ impl Codegen {
                     let bytes = self.label();
                     let source = self.label();
                     let ready = self.label();
-                    self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                    self.branch_dynamic_bytes_or_source(&format!("binary.{name}"), &bytes, &source)?;
                     writeln!(self.code, "{bytes}:\n    mov QWORD PTR [rbp-{}], 0\n    jmp {ready}\n{source}:\n    mov QWORD PTR [rbp-{}], 1\n{ready}:", slot * 8, slot * 8).unwrap();
                     Some(slot)
                 } else {

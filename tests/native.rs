@@ -1288,7 +1288,7 @@ fn file_write_accepts_python_paths_and_payloads_across_modes() {
     );
     let script = s.write(
         "python-write.gak",
-        "requires { python.exec, file.write }\nimport py.helper\nimport std.file\nimport std.cli\nlet path = helper.name(cli.arg(0))\nprint file.write(path, helper.payload())\nprint file.write_text(helper.name(cli.arg(1)), helper.text())\n",
+        "requires { python.exec, file.write }\nimport py.helper\nimport std.file\nimport std.cli\nimport std.binary\nimport std.result\nfn patched() -> Result<Source> = result.ok(binary.patch(binary.snapshot(binary.from_hex(\"41\")), 0, binary.from_hex(\"42\")))\nlet path = helper.name(cli.arg(0))\nlet output = result.recover(if true { patched() } else { result.ok(helper.payload()) }, binary.snapshot(binary.from_hex(\"43\")))\nprint file.write(path, helper.payload())\nprint file.write_text(helper.name(cli.arg(1)), helper.text())\nprint file.write(cli.arg(2), output)\n",
     );
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
     let built_bundle = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
@@ -1299,6 +1299,7 @@ fn file_write_accepts_python_paths_and_payloads_across_modes() {
     for mode in ["ast", "vm", "bundle", "native"] {
         let binary_name = format!("{mode}.bin");
         let text_name = format!("{mode}.txt");
+        let patched_name = format!("{mode}-patched.bin");
         let mut command = if mode == "native" {
             Command::new(&executable)
         } else {
@@ -1313,13 +1314,14 @@ fn file_write_accepts_python_paths_and_payloads_across_modes() {
         let output = command
             .args(["--allow-python", python_command(), "--allow-write"])
             .arg(&s.0)
-            .args(["--", &binary_name, &text_name])
+            .args(["--", &binary_name, &text_name, &patched_name])
             .output()
             .unwrap();
         assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, b"2\n3\n", "{mode}");
+        assert_eq!(output.stdout, b"2\n3\n1\n", "{mode}");
         assert_eq!(fs::read(s.0.join(&binary_name)).unwrap(), b"\x00\xff", "{mode}");
         assert_eq!(fs::read(s.0.join(&text_name)).unwrap(), "Gä".as_bytes(), "{mode}");
+        assert_eq!(fs::read(s.0.join(&patched_name)).unwrap(), b"B", "{mode}");
     }
 }
 
