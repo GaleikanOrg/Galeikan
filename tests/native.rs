@@ -4199,6 +4199,96 @@ fn native_python_results_merge_with_typed_results_in_branches() {
 }
 
 #[test]
+fn native_python_values_initialize_typed_record_fields() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def seven():\n    return 7\ndef values():\n    return [1, 2]\n");
+    let script = s.write(
+        "python-record-fields.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.result\nstruct Number { value: i64 }\nstruct Data { values: List<i64>, outcome: Result<i64> }\nclass Counter {\n    value: i64\n    fn double() -> i64 = self.value * 2\n}\nlet dynamic = helper.seven()\nlet number = Number(dynamic)\nlet counter = Counter(helper.seven())\nlet data = Data(helper.values(), result.ok(helper.seven()))\nprint number.value\nprint counter.double()\nprint data.values[1]\nprint result.recover(data.outcome, 0)\n",
+    );
+    let expected = b"7\n14\n2\n7\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
+fn native_python_record_fields_reject_wrong_python_type() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def word():\n    return 'wrong'\n");
+    let bad = s.write(
+        "python-record-wrong-type.gak",
+        "requires { python.exec }\nimport py.helper\nstruct Number { value: i64 }\nlet dynamic = helper.word()\nprint Number(dynamic).value\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&bad)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine} accepted a wrong record field type");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(bad.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!executed.status.success(), "bundle accepted a wrong record field type");
+    let built = s.compile(&bad);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(!native.status.success(), "native accepted a wrong record field type");
+}
+
+#[test]
 fn native_match_merges_python_and_galeikan_branch_values() {
     if !gcc_available() || !python_available() {
         return;

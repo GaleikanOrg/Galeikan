@@ -4356,7 +4356,7 @@ impl Codegen {
         }
         let mut slots = Vec::with_capacity(args.len());
         for (arg, (field, expected)) in args.iter().zip(&record.fields) {
-            let actual = self.expr(arg, scope)?;
+            let actual = self.expr_expected(arg, scope, Some(*expected))?;
             if !expected.accepts(actual) {
                 return Err(format!("{name} field {field} has the wrong type"));
             }
