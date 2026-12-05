@@ -47,4 +47,4 @@ Native `std.result.ok` now preserves untyped Python scalar and flat-list values.
 
 `if` and `match` may combine `result.ok` values from Python and Galeikan branches. The native compiler converts only a selected successful static `Result` payload into the bridge representation; failed Results keep their error message. The four-mode branch test checks both branch choices and `result.recover`.
 
-A mutable variable initialized with a Python-backed `Result` can later receive a compatible Galeikan `result.ok` or `result.fail` value. Native assignment boxes a successful static payload and leaves an error message intact; the four-mode test also checks typed function returns and `?` propagation through these branches.
+A mutable variable initialized with a Python-backed `Result` can later receive a Galeikan `result.ok` or `result.fail` value. Native assignment boxes a successful static payload and leaves an error message intact. An untyped `Result` binding may change its successful payload from `i64` to `str`; its outer runtime type remains `Result`. The four-mode test also checks typed function returns and `?` propagation through these branches.
