@@ -2292,6 +2292,19 @@ impl Codegen {
         Ok(())
     }
 
+    fn python_result_box(&mut self, value: ResultValue) -> Result<(), String> {
+        // A failed Result already carries only its error string. Convert the
+        // success payload in a fresh Result so the original remains reusable.
+        let slot = self.reserve_slot()?;
+        let failed = self.label();
+        let end = self.label();
+        writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax\n    cmp QWORD PTR [rax], 0\n    jne {failed}\n    mov rax, QWORD PTR [rax+8]", slot * 8).unwrap();
+        self.python_box(value.scalar())?;
+        self.code.push_str("    xor edx, edx\n    call gak_alloc_result\n");
+        writeln!(self.code, "    jmp {end}\n{failed}:\n    mov rax, QWORD PTR [rbp-{}]\n{end}:", slot * 8).unwrap();
+        Ok(())
+    }
+
     fn python_call(
         &mut self,
         import: &PythonImport,
@@ -10419,6 +10432,15 @@ impl Codegen {
                 let no_kind = self.expr(no, scope)?;
                 let kind = if let Some(kind) = yes_kind.merge(no_kind) {
                     kind
+                } else if let (Scalar::Result(Some(ResultValue::PythonDynamic)), Scalar::Result(Some(value))) = (yes_kind, no_kind) {
+                    self.python_result_box(value)?;
+                    Scalar::Result(Some(ResultValue::PythonDynamic))
+                } else if let (Scalar::Result(Some(value)), Scalar::Result(Some(ResultValue::PythonDynamic))) = (yes_kind, no_kind) {
+                    let generated = self.code.len();
+                    self.python_result_box(value)?;
+                    let boxing = self.code.split_off(generated);
+                    self.code.insert_str(yes_end, &boxing);
+                    Scalar::Result(Some(ResultValue::PythonDynamic))
                 } else if yes_kind == Scalar::PythonDynamic {
                     self.python_box(no_kind)?;
                     Scalar::PythonDynamic
@@ -10501,7 +10523,28 @@ impl Codegen {
                     writeln!(self.code, "    jmp {end}\n{next}:").unwrap();
                 }
                 let default_kind = self.expr(default, scope)?;
-                let kind = if default_kind == Scalar::PythonDynamic
+                let kind = if default_kind == Scalar::Result(Some(ResultValue::PythonDynamic))
+                    || branch_ends.iter().any(|(_, kind)| *kind == Scalar::Result(Some(ResultValue::PythonDynamic)))
+                {
+                    match default_kind {
+                        Scalar::Result(Some(ResultValue::PythonDynamic)) | Scalar::Result(None) => {}
+                        Scalar::Result(Some(value)) => self.python_result_box(value)?,
+                        _ => return Err("match branches must have the same native type".into()),
+                    }
+                    for &(at, branch_kind) in branch_ends.iter().rev() {
+                        match branch_kind {
+                            Scalar::Result(Some(ResultValue::PythonDynamic)) | Scalar::Result(None) => {}
+                            Scalar::Result(Some(value)) => {
+                                let generated = self.code.len();
+                                self.python_result_box(value)?;
+                                let boxing = self.code.split_off(generated);
+                                self.code.insert_str(at, &boxing);
+                            }
+                            _ => return Err("match branches must have the same native type".into()),
+                        }
+                    }
+                    Scalar::Result(Some(ResultValue::PythonDynamic))
+                } else if default_kind == Scalar::PythonDynamic
                     || branch_ends.iter().any(|(_, kind)| *kind == Scalar::PythonDynamic)
                 {
                     if default_kind != Scalar::PythonDynamic {

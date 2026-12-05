@@ -4152,6 +4152,53 @@ fn native_python_result_binding_mismatch_is_captured() {
 }
 
 #[test]
+fn native_python_results_merge_with_typed_results_in_branches() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def seven():\n    return 7\n");
+    let script = s.write(
+        "python-result-branches.gak",
+        "requires { python.exec }\nimport py.helper\nimport std.result\nfn broken() -> Result<i64> = result.fail(\"fail\")\nlet a = if true { result.ok(helper.seven()) } else { result.ok(8) }\nlet b = if false { result.ok(helper.seven()) } else { result.ok(8) }\nlet c = match 1 { 1 => result.ok(helper.seven()), _ => result.ok(8) }\nlet d = match 2 { 1 => result.ok(helper.seven()), _ => result.ok(8) }\nlet e = if false { result.ok(helper.seven()) } else { broken() }\nlet f = match 1 { 1 => broken(), _ => result.ok(helper.seven()) }\nprint a\nprint result.recover(a, 0)\nprint b\nprint result.recover(b, 0)\nprint c\nprint result.recover(c, 0)\nprint d\nprint result.recover(d, 0)\nprint result.is_error(e)\nprint result.message(e)\nprint result.is_error(f)\nprint result.message(f)\n",
+    );
+    let expected = b"ok(7)\n7\nok(8)\n8\nok(7)\n7\nok(8)\n8\ntrue\nfail\ntrue\nfail\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    let executed = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(executed.status.success(), "{}", String::from_utf8_lossy(&executed.stderr));
+    assert_eq!(executed.stdout, expected);
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected);
+}
+
+#[test]
 fn native_match_merges_python_and_galeikan_branch_values() {
     if !gcc_available() || !python_available() {
         return;
