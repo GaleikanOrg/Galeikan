@@ -8109,6 +8109,17 @@ impl Codegen {
         Ok(Scalar::Int)
     }
 
+    fn branch_dynamic_binary_data(
+        &mut self,
+        name: &str,
+        bytes: &str,
+        source: &str,
+    ) -> Result<(), String> {
+        let message = self.literal(&format!("binary.{name} expects bytes or Source"))?;
+        writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    mov rax, QWORD PTR [rax+8]\n    cmp r10, 5\n    je {bytes}\n    cmp r10, 13\n    je {source}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic").unwrap();
+        Ok(())
+    }
+
     fn binary_call(
         &mut self,
         name: &str,
@@ -8287,6 +8298,13 @@ impl Codegen {
                     Scalar::Source => self.code.push_str(
                         "    mov rdx, QWORD PTR [rax+24]\n    sub rdx, QWORD PTR [rax+16]\n    mov r10, QWORD PTR [rax+16]\n    mov rax, QWORD PTR [rax]\n    lea rax, [rax+r10+8]\n    call gak_crc32\n",
                     ),
+                    Scalar::PythonDynamic => {
+                        let bytes = self.label();
+                        let source = self.label();
+                        let done = self.label();
+                        self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                        writeln!(self.code, "{bytes}:\n    mov rdx, QWORD PTR [rax]\n    lea rax, [rax+8]\n    call gak_crc32\n    jmp {done}\n{source}:\n    mov rdx, QWORD PTR [rax+24]\n    sub rdx, QWORD PTR [rax+16]\n    mov r10, QWORD PTR [rax+16]\n    mov rax, QWORD PTR [rax]\n    lea rax, [rax+r10+8]\n    call gak_crc32\n{done}:").unwrap();
+                    }
                     _ => return Err("binary.crc32 expects bytes or Source".into()),
                 }
                 Ok(Scalar::UInt)
@@ -8302,6 +8320,14 @@ impl Codegen {
                 match kind {
                     Scalar::Bytes => writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov r11, QWORD PTR [r10]\n    lea r10, [r10+8]", data_slot * 8).unwrap(),
                     Scalar::Source => writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    mov r11, QWORD PTR [r10+24]\n    sub r11, QWORD PTR [r10+16]\n    mov rax, QWORD PTR [r10]\n    add rax, QWORD PTR [r10+16]\n    lea r10, [rax+8]", data_slot * 8).unwrap(),
+                    Scalar::PythonDynamic => {
+                        let bytes = self.label();
+                        let source = self.label();
+                        let ready = self.label();
+                        writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", data_slot * 8).unwrap();
+                        self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                        writeln!(self.code, "{bytes}:\n    mov r11, QWORD PTR [rax]\n    lea r10, [rax+8]\n    jmp {ready}\n{source}:\n    mov r11, QWORD PTR [rax+24]\n    sub r11, QWORD PTR [rax+16]\n    mov r10, QWORD PTR [rax]\n    add r10, QWORD PTR [rax+16]\n    add r10, 8\n{ready}:").unwrap();
+                    }
                     _ => return Err("binary.histogram expects bytes or Source".into()),
                 }
                 writeln!(self.code, "    mov rdx, QWORD PTR [rbp-{}]\n    xor ecx, ecx\n{scan}:\n    cmp rcx, r11\n    jae {done}\n    movzx eax, BYTE PTR [r10+rcx]\n    inc QWORD PTR [rdx+rax*8+8]\n    inc rcx\n    jmp {scan}\n{done}:\n    mov rax, rdx", list_slot * 8).unwrap();
@@ -8982,7 +9008,7 @@ impl Codegen {
                 } else {
                     self.expr(data, scope)?
                 };
-                if !matches!(kind, Scalar::Bytes | Scalar::Source)
+                if !matches!(kind, Scalar::Bytes | Scalar::Source | Scalar::PythonDynamic)
                     || (name == "view" && kind != Scalar::Source)
                 {
                     return Err(format!(
@@ -8994,6 +9020,17 @@ impl Codegen {
                         }
                     ));
                 }
+                let dynamic_source_slot = if kind == Scalar::PythonDynamic {
+                    let slot = self.reserve_slot()?;
+                    let bytes = self.label();
+                    let source = self.label();
+                    let ready = self.label();
+                    self.branch_dynamic_binary_data(name, &bytes, &source)?;
+                    writeln!(self.code, "{bytes}:\n    mov QWORD PTR [rbp-{}], 0\n    jmp {ready}\n{source}:\n    mov QWORD PTR [rbp-{}], 1\n{ready}:", slot * 8, slot * 8).unwrap();
+                    Some(slot)
+                } else {
+                    None
+                };
                 let data_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", data_slot * 8).unwrap();
                 if self.expr(offset, scope)? != Scalar::Int {
@@ -9012,6 +9049,10 @@ impl Codegen {
                 writeln!(self.code, "    mov r10, QWORD PTR [rbp-{}]\n    test r10, r10\n    js gak_binary_offset_negative\n    test rax, rax\n    js gak_binary_length_negative\n    add r10, rax\n    jc gak_binary_range_overflow\n    mov r11, QWORD PTR [rbp-{}]", offset_slot * 8, data_slot * 8).unwrap();
                 if kind == Scalar::Source {
                     self.code.push_str("    mov r9, QWORD PTR [r11+24]\n    sub r9, QWORD PTR [r11+16]\n    cmp r10, r9\n");
+                } else if let Some(slot) = dynamic_source_slot {
+                    let bytes = self.label();
+                    let checked = self.label();
+                    writeln!(self.code, "    cmp QWORD PTR [rbp-{}], 0\n    je {bytes}\n    mov r9, QWORD PTR [r11+24]\n    sub r9, QWORD PTR [r11+16]\n    cmp r10, r9\n    jmp {checked}\n{bytes}:\n    cmp r10, QWORD PTR [r11]\n{checked}:", slot * 8).unwrap();
                 } else {
                     self.code.push_str("    cmp r10, QWORD PTR [r11]\n");
                 }
@@ -9032,6 +9073,10 @@ impl Codegen {
                         self.code.push_str(
                             "    add rdx, QWORD PTR [r11+16]\n    mov rax, QWORD PTR [r11]\n",
                         );
+                    } else if let Some(slot) = dynamic_source_slot {
+                        let bytes = self.label();
+                        let ready = self.label();
+                        writeln!(self.code, "    cmp QWORD PTR [rbp-{}], 0\n    je {bytes}\n    mov r11, QWORD PTR [rbp-{}]\n    add rdx, QWORD PTR [r11+16]\n    mov rax, QWORD PTR [r11]\n    jmp {ready}\n{bytes}:\n    mov rax, QWORD PTR [rbp-{}]\n{ready}:", slot * 8, data_slot * 8, data_slot * 8).unwrap();
                     } else {
                         writeln!(self.code, "    mov rax, QWORD PTR [rbp-{}]", data_slot * 8)
                             .unwrap();

@@ -4157,7 +4157,7 @@ fn native_python_results_merge_with_typed_results_in_branches() {
         return;
     }
     let s = Sandbox::new();
-    s.write("helper.py", "def seven():\n    return 7\n");
+    s.write("helper.py", "def seven():\n    return 7\ndef payload():\n    return b\"A\"\n");
     let script = s.write(
         "python-result-branches.gak",
         "requires { python.exec }\nimport py.helper\nimport std.result\nfn broken() -> Result<i64> = result.fail(\"fail\")\nfn choose(flag: bool) -> Result<i64> = if flag { result.ok(helper.seven()) } else { result.ok(8) }\nfn choose_match(index: i64) -> Result<i64> = match index { 1 => result.ok(helper.seven()), _ => result.ok(8) }\nfn plus(flag: bool) -> Result<i64> {\n    let value: i64 = choose(flag)?\n    return value + 1\n}\nlet a = if true { result.ok(helper.seven()) } else { result.ok(8) }\nlet b = if false { result.ok(helper.seven()) } else { result.ok(8) }\nlet c = match 1 { 1 => result.ok(helper.seven()), _ => result.ok(8) }\nlet d = match 2 { 1 => result.ok(helper.seven()), _ => result.ok(8) }\nlet e = if false { result.ok(helper.seven()) } else { broken() }\nlet f = match 1 { 1 => broken(), _ => result.ok(helper.seven()) }\nvar mutable = result.ok(helper.seven())\nprint a\nprint result.recover(a, 0)\nprint b\nprint result.recover(b, 0)\nprint c\nprint result.recover(c, 0)\nprint d\nprint result.recover(d, 0)\nprint result.is_error(e)\nprint result.message(e)\nprint result.is_error(f)\nprint result.message(f)\nprint result.recover(choose(true), 0)\nprint result.recover(choose(false), 0)\nprint result.recover(choose_match(1), 0)\nprint result.recover(choose_match(2), 0)\nprint result.recover(plus(true), 0)\nprint result.recover(plus(false), 0)\nprint mutable\nmutable = result.ok(8)\nprint mutable\nmutable = result.fail(\"none\")\nprint result.is_error(mutable)\nprint result.message(mutable)\nmutable = result.ok(\"text\")\nprint result.recover(mutable, \"fallback\")\n",
@@ -4277,7 +4277,7 @@ fn native_failed_non_bridge_results_merge_with_python_results() {
         return;
     }
     let s = Sandbox::new();
-    s.write("helper.py", "def seven():\n    return 7\n");
+    s.write("helper.py", "def seven():\n    return 7\ndef payload():\n    return b\"A\"\n");
     let script = s.write(
         "python-source-result-branches.gak",
         "requires { python.exec }\nimport py.helper\nimport std.result\nfn failed_source() -> Result<Source> = result.fail(\"source\")\nlet from_if = if false { result.ok(helper.seven()) } else { failed_source() }\nlet from_match = match 1 { 1 => failed_source(), _ => result.ok(helper.seven()) }\nprint result.message(from_if)\nprint result.message(from_match)\n",
@@ -4319,7 +4319,7 @@ fn native_failed_non_bridge_results_merge_with_python_results() {
 
     let supported = s.write(
         "python-source-result-success.gak",
-        "requires { python.exec }\nimport py.helper\nimport std.result\nimport std.binary\nfn source() -> Result<Source> = result.ok(binary.snapshot(binary.from_hex(\"41\")))\nfn failure() -> Result<Source> = result.fail(\"missing\")\nlet value = if false { result.ok(helper.seven()) } else { source() }\nlet matched = match 1 { 1 => source(), _ => result.ok(helper.seven()) }\nlet failed = if true { failure() } else { result.ok(helper.seven()) }\nlet typed: Result<Source> = value\nlet recovered = result.recover(value, binary.snapshot(binary.from_hex(\"42\")))\nprint value\nprint matched\nprint binary.size(recovered)\nprint binary.size(result.recover(matched, binary.snapshot(binary.from_hex(\"43\"))))\nprint binary.size(result.recover(typed, binary.snapshot(binary.from_hex(\"44\"))))\nprint binary.size(result.recover(failed, binary.snapshot(binary.from_hex(\"45\"))))\nprint binary.sha256(recovered)\nprint binary.hexdump(recovered, 0, 1)\nprint binary.value_u64(binary.deep(recovered, 0, \"u8\"))\nprint binary.find(recovered, binary.from_hex(\"41\"))\nprint binary.hexdump(binary.view(recovered, 0, 1))\nprint binary.sha256(binary.patch(recovered, 0, binary.from_hex(\"42\")))\nprint len(recovered)\nprint recovered[0]\nfor item in recovered {\n    print item\n}\n",
+        "requires { python.exec }\nimport py.helper\nimport std.result\nimport std.binary\nfn source() -> Result<Source> = result.ok(binary.snapshot(binary.from_hex(\"41\")))\nfn failure() -> Result<Source> = result.fail(\"missing\")\nlet value = if false { result.ok(helper.seven()) } else { source() }\nlet matched = match 1 { 1 => source(), _ => result.ok(helper.seven()) }\nlet failed = if true { failure() } else { result.ok(helper.seven()) }\nlet typed: Result<Source> = value\nlet recovered = result.recover(value, binary.snapshot(binary.from_hex(\"42\")))\nprint value\nprint matched\nprint binary.size(recovered)\nprint binary.size(result.recover(matched, binary.snapshot(binary.from_hex(\"43\"))))\nprint binary.size(result.recover(typed, binary.snapshot(binary.from_hex(\"44\"))))\nprint binary.size(result.recover(failed, binary.snapshot(binary.from_hex(\"45\"))))\nprint binary.sha256(recovered)\nprint binary.hexdump(recovered, 0, 1)\nprint binary.value_u64(binary.deep(recovered, 0, \"u8\"))\nprint binary.find(recovered, binary.from_hex(\"41\"))\nprint binary.hexdump(binary.view(recovered, 0, 1))\nprint binary.sha256(binary.patch(recovered, 0, binary.from_hex(\"42\")))\nprint binary.extract(recovered, 0, 1)\nprint binary.crc32(recovered)\nprint binary.crc32(recovered, 0u64)\nprint binary.histogram(recovered)[65]\nprint binary.extract(helper.payload(), 0, 1)\nprint binary.crc32(helper.payload())\nprint binary.crc32(helper.payload(), 0u64)\nprint binary.histogram(helper.payload())[65]\nprint len(recovered)\nprint recovered[0]\nfor item in recovered {\n    print item\n}\n",
     );
     let mut reference = None;
     for engine in ["ast", "vm"] {
@@ -4359,6 +4359,48 @@ fn native_failed_non_bridge_results_merge_with_python_results() {
         .unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, reference.unwrap());
+}
+
+#[test]
+fn native_dynamic_binary_data_rejects_wrong_types_and_bounds() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def number():\n    return 7\ndef payload():\n    return b'A'\n");
+    for (name, expression, message) in [
+        ("extract-type", "binary.extract(helper.number(), 0, 1)", "Source"),
+        ("crc-type", "binary.crc32(helper.number())", "Source"),
+        ("histogram-type", "binary.histogram(helper.number())", "Source"),
+        ("extract-bounds", "binary.extract(helper.payload(), 1, 1)", "out of bounds"),
+        ("source-bounds", "binary.extract(result.recover(if true { source() } else { result.ok(helper.number()) }, binary.snapshot(binary.from_hex(\"42\"))), 1, 1)", "out of bounds"),
+    ] {
+        let script = s.write(
+            &format!("dynamic-binary-{name}.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nimport std.binary\nimport std.result\nfn source() -> Result<Source> = result.ok(binary.snapshot(binary.from_hex(\"41\")))\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run")
+                .arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(message),
+                "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{name}/native");
+        assert!(String::from_utf8_lossy(&native.stderr).contains(message),
+            "{name}/native: {}", String::from_utf8_lossy(&native.stderr));
+    }
 }
 
 #[test]
