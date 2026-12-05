@@ -4406,6 +4406,91 @@ fn native_dynamic_binary_data_rejects_wrong_types_and_bounds() {
 }
 
 #[test]
+fn native_formats_accepts_dynamic_source_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("helper.py", "def seven():\n    return 7\n");
+    let mut elf = vec![0_u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    elf[4..7].copy_from_slice(&[2, 1, 1]);
+    elf[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    elf[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    elf[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    let elf_hex = elf.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let source = r#"requires { python.exec }
+import py.helper
+import std.binary
+import std.formats
+import std.result
+let elf = result.recover(if true { result.ok(binary.snapshot(binary.from_hex("@ELF@"))) } else { result.ok(helper.seven()) }, binary.snapshot(binary.from_hex("41")))
+let report = formats.probe(elf)
+let capture = result.recover(if true { result.ok(binary.snapshot(binary.from_hex("d4c3b2a10200040000000000000000000000040001000000"))) } else { result.ok(helper.seven()) }, binary.snapshot(binary.from_hex("41")))
+print formats.kind(report)
+print formats.count(report)
+print formats.pcap_count(capture)
+print formats.pcap_link_type_u64(capture)
+"#.replace("@ELF@", &elf_hex);
+    let script = s.write("dynamic-formats.gak", &source);
+    let galeikan = env!("CARGO_BIN_EXE_galeikan");
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan)
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(expected) = &reference {
+            assert_eq!(&output.stdout, expected, "{engine}");
+        } else {
+            reference = Some(output.stdout);
+        }
+    }
+    let built_bundle = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "{}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(galeikan)
+        .arg("exec").arg(script.with_extension("gakb"))
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, reference.as_ref().unwrap().as_slice());
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command()])
+        .output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
+
+    for (name, expression) in [
+        ("probe", "formats.probe(value)"),
+        ("pcap-count", "formats.pcap_count(value)"),
+    ] {
+        let bad = s.write(
+            &format!("dynamic-formats-{name}-type.gak"),
+            &format!("requires {{ python.exec }}\nimport py.helper\nimport std.formats\nlet value = helper.seven()\nprint {expression}\n"),
+        );
+        for engine in ["ast", "vm"] {
+            let output = Command::new(galeikan)
+                .arg("run").arg(&bad)
+                .args(["--engine", engine, "--allow-python", python_command()])
+                .output().unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+        }
+        let built = s.compile(&bad);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let output = Command::new(executable)
+            .args(["--allow-python", python_command()])
+            .output().unwrap();
+        assert!(!output.status.success(), "{name}/native");
+    }
+}
+
+#[test]
 fn native_python_values_initialize_typed_record_fields() {
     if !gcc_available() || !python_available() {
         return;

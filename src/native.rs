@@ -5477,7 +5477,7 @@ impl Codegen {
             ("tls_hello_record_version_u64" | "tls_hello_legacy_version_u64" |
              "tls_hello_cipher_count" | "tls_hello_extension_count" |
              "tls_hello_alpn_count" | "tls_hello_server_name", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 self.uses_formats = true;
@@ -5502,7 +5502,7 @@ impl Codegen {
             }
             ("tls_hello_cipher_u64" | "tls_hello_extension_type_u64" |
              "tls_hello_extension_data" | "tls_hello_alpn", [source, index]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -5530,7 +5530,7 @@ impl Codegen {
                 return Ok(Scalar::UInt);
             }
             ("dns_id_u64" | "dns_flags_u64" | "dns_question_count" | "dns_answer_count", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 self.uses_formats = true;
@@ -5547,7 +5547,7 @@ impl Codegen {
             ("dns_question_name" | "dns_question_type_u64" | "dns_question_class_u64" |
              "dns_answer_name" | "dns_answer_type_u64" | "dns_answer_class_u64" |
              "dns_answer_ttl_u64" | "dns_answer_data", [source, index]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -5586,7 +5586,7 @@ impl Codegen {
              "glibc_chunk_next_prev_inuse", [source, offset, bitness]) => {
                 let mut slots = Vec::new();
                 for (expr, expected) in [(source, Scalar::Source), (offset, Scalar::Int), (bitness, Scalar::Int)] {
-                    if self.expr(expr, scope)? != expected {
+                    if self.expr_expected(expr, scope, Some(expected))? != expected {
                         return Err(format!("formats.{name} expects Source, i64 offset, and i64 bitness"));
                     }
                     let slot = self.reserve_slot()?;
@@ -5623,7 +5623,7 @@ impl Codegen {
              "ipv6_more_fragments" | "ipv6_source" | "ipv6_destination" | "ipv6_payload" |
              "tcp_source_port" | "tcp_destination_port" | "tcp_flags_u64" | "tcp_payload" |
              "udp_source_port" | "udp_destination_port" | "udp_payload", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 self.uses_formats = true;
@@ -5659,7 +5659,7 @@ impl Codegen {
                 });
             }
             ("pcapng_count", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("formats.pcapng_count expects Source".into());
                 }
                 self.uses_formats = true;
@@ -5672,7 +5672,7 @@ impl Codegen {
              "pcapng_timestamp_ticks_u64" | "pcapng_timestamp_ns_u64" |
              "pcapng_captured_size" | "pcapng_original_size" |
              "pcapng_data", [source, index]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -5702,7 +5702,7 @@ impl Codegen {
                 return Ok(if part <= 3 || part == 6 { Scalar::UInt } else { Scalar::Int });
             }
             ("pcap_count" | "pcap_link_type_u64", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 self.uses_formats = true;
@@ -5717,7 +5717,7 @@ impl Codegen {
                 return Ok(if name == "pcap_count" { Scalar::Int } else { Scalar::UInt });
             }
             ("pcap_timestamp_ns_u64" | "pcap_captured_size" | "pcap_original_size" | "pcap_data", [source, index]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -5743,7 +5743,7 @@ impl Codegen {
                 return Ok(if part == 0 { Scalar::UInt } else { Scalar::Int });
             }
             ("archive_count", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("formats.archive_count expects Source".into());
                 }
                 self.uses_formats = true;
@@ -5752,7 +5752,7 @@ impl Codegen {
                 return Ok(Scalar::Int);
             }
             ("archive_index", [source, member_name]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("formats.archive_index expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -5768,7 +5768,7 @@ impl Codegen {
                 return Ok(Scalar::Int);
             }
             ("archive_name" | "archive_offset_u64" | "archive_size" | "archive_data", [source, index]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("formats.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -6919,7 +6919,7 @@ impl Codegen {
                 .into_iter()
                 .enumerate()
                 {
-                    if self.expr(argument, scope)? != expected {
+                    if self.expr_expected(argument, scope, Some(expected))? != expected {
                         return Err(format!("formats.resource_index argument {} has the wrong type", position + 1));
                     }
                     let slot = self.reserve_slot()?;
@@ -7226,7 +7226,7 @@ impl Codegen {
         } else {
             Scalar::Format
         };
-        if self.expr(argument, scope)? != expected {
+        if self.expr_expected(argument, scope, Some(expected))? != expected {
             return Err(format!(
                 "formats.{name} expects {}",
                 if name == "probe" { "Source" } else { "Format" }
