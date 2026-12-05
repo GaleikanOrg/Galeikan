@@ -5224,7 +5224,7 @@ impl Codegen {
                 } else {
                     Scalar::Int
                 };
-                if self.expr(address, scope)? != address_kind {
+                if self.expr_expected(address, scope, Some(address_kind))? != address_kind {
                     return Err(format!("process.{name} address/offset has the wrong type"));
                 }
                 if name == "snapshot_at" {
@@ -5238,7 +5238,7 @@ impl Codegen {
                     address_slot * 8
                 )
                 .unwrap();
-                if self.expr(length, scope)? != Scalar::Int {
+                if self.expr_expected(length, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err(format!("process.{name} length must be i64"));
                 }
                 writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call {}", self.arg0(), owner_slot * 8, self.arg1(), address_slot * 8, self.arg2(), match name { "snapshot_region" => "gak_native_process_snapshot_region", "snapshot_ref" => "gak_native_process_snapshot_ref", _ => "gak_native_process_snapshot_at" }).unwrap();
@@ -5247,7 +5247,7 @@ impl Codegen {
                 Ok(Scalar::Source)
             }
             ("snapshot" | "snapshot_u64", [pid, address, length]) => {
-                if self.expr(pid, scope)? != Scalar::Int {
+                if self.expr_expected(pid, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err("process.snapshot pid must be i64".into());
                 }
                 let pid_slot = self.reserve_slot()?;
@@ -5257,7 +5257,7 @@ impl Codegen {
                 } else {
                     Scalar::Int
                 };
-                if self.expr(address, scope)? != expected_address {
+                if self.expr_expected(address, scope, Some(expected_address))? != expected_address {
                     return Err(format!("process.{name} address has the wrong type"));
                 }
                 if name == "snapshot" {
@@ -5271,7 +5271,7 @@ impl Codegen {
                     address_slot * 8
                 )
                 .unwrap();
-                if self.expr(length, scope)? != Scalar::Int {
+                if self.expr_expected(length, scope, Some(Scalar::Int))? != Scalar::Int {
                     return Err(format!("process.{name} length must be i64"));
                 }
                 self.code

@@ -1413,6 +1413,37 @@ fn windows_accepts_full_dword_process_grants_in_all_engines() {
 }
 
 #[test]
+fn process_snapshots_accept_python_offsets_and_lengths_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("snapshot_values.py", "offset = 0\nlength = 1\ndef identity(value):\n    return value\n");
+    let script = s.write(
+        "dynamic-snapshot.gak",
+        "requires { python.exec, process.inspect }\nimport py.snapshot_values\nimport std.process\nfrom std.binary import size\nlet regions = process.readable_regions(process.self_pid())\nlet region = process.at(regions, 0)\nlet address = process.start_u64(region)\nlet reference = process.reference(region, address)\nprint size(process.snapshot_region(region, snapshot_values.offset, snapshot_values.length))\nprint size(process.snapshot_ref(region, snapshot_values.identity(reference), snapshot_values.length))\nprint size(process.snapshot_at_u64(regions, snapshot_values.identity(address), snapshot_values.length))\nprint size(process.snapshot_u64(process.self_pid(), address, snapshot_values.length))\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-process", "self"])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"1\n1\n1\n1\n", "{engine}");
+        reference = Some(output.stdout);
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-process", "self"])
+        .output().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
+}
+
+#[test]
 fn process_region_delta_accepts_a_snapshot_across_engines() {
     if !gcc_available() {
         return;
