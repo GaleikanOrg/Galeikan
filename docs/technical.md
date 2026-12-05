@@ -330,6 +330,8 @@ Run the [runnable example](../examples/process-reference.gak) with `galeikan run
 | `status`, `body`, `headers` | Read an `HttpResponse` status, bounded response body, or all values of a named header. |
 | `header_count`, `header_name`, `header_value` | Enumerate every response header in arrival order by checked index; duplicate names remain separate entries. |
 
+Network arguments may come directly from a local `py.*` module in AST, VM, and native execution. The native compiler checks Python-provided hosts, URLs, methods, header lists, ports, timeouts, and byte limits against the required Galeikan types. TCP/UDP payloads and HTTP request bodies accept Python text or bytes after a runtime type check. The same `net.connect` declaration and destination grant are required in every engine; using Python also requires `python.exec` and `--allow-python`.
+
 ### `std.audit`, `std.lab`, `std.iter`, `std.list`, `std.result`, `std.cli`, `std.syscall`
 
 | Module and functions | Current purpose |

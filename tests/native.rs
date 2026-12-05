@@ -3040,6 +3040,95 @@ fn native_tcp_exchange_matches_vm_and_requires_target_grant() {
 }
 
 #[test]
+fn native_tcp_exchange_accepts_python_arguments_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let s = Sandbox::new();
+    s.write(
+        "network_values.py",
+        &format!("host = '127.0.0.1'\nport = {port}\npayload = b'PING'\nlimit = 4\ntimeout = 2000\n"),
+    );
+    let script = s.write(
+        "dynamic-network.gak",
+        "requires { python.exec, net.connect }\nimport py.network_values\nfrom std.net import exchange\nfrom std.binary import size, extract\nfrom std.bytes import to_hex\nlet reply = exchange(network_values.host, network_values.port, network_values.payload, network_values.limit, network_values.timeout)\nprint size(reply)\nprint to_hex(extract(reply, 0, size(reply)))\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    if TcpStream::connect(probe.local_addr().unwrap()).is_err() {
+        eprintln!("loopback TCP is unavailable; network execution skipped");
+        return;
+    }
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let mut stream = accept_bounded(&listener);
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            assert_eq!(request, b"PING");
+            stream.write_all(b"PONG").unwrap();
+        }
+    });
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-connect", &endpoint])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(expected) = &reference {
+            assert_eq!(&output.stdout, expected, "{engine}");
+        } else {
+            reference = Some(output.stdout);
+        }
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-connect", &endpoint])
+        .output().unwrap();
+    server.join().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
+}
+
+#[test]
+fn native_network_rejects_non_text_python_payloads() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("bad_network.py", "payload = 7\n");
+    for (name, source) in [
+        ("exchange", "from std.net import exchange\nprint exchange(\"127.0.0.1\", 9, bad_network.payload, 1, 2000)\n"),
+        ("request", "from std.net import request\nprint request(\"POST\", \"http://127.0.0.1:9/\", [], bad_network.payload, 1, 2000)\n"),
+    ] {
+        let script = s.write(
+            &format!("bad-{name}.gak"),
+            &format!("requires {{ python.exec, net.connect }}\nimport py.bad_network\n{source}"),
+        );
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        for engine in ["ast", "vm"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+                .arg("run").arg(&script)
+                .args(["--engine", engine, "--allow-python", python_command(), "--allow-connect", "127.0.0.1:9"])
+                .output().unwrap();
+            assert!(!output.status.success(), "{name}/{engine}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("string or bytes expected"), "{name}/{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let native = Command::new(executable)
+            .args(["--allow-python", python_command(), "--allow-connect", "127.0.0.1:9"])
+            .output().unwrap();
+        assert!(!native.status.success(), "{name}/native");
+        assert!(String::from_utf8_lossy(&native.stderr).contains(&format!("net.{name} expects str or bytes")), "{name}/native: {}", String::from_utf8_lossy(&native.stderr));
+    }
+}
+
+#[test]
 fn native_http_fetch_matches_vm_with_grants_and_response_limits() {
     if !gcc_available() {
         return;
@@ -3163,6 +3252,67 @@ fn native_http_request_matches_vm_response_and_header_access() {
     assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, vm.stdout);
+}
+
+#[test]
+fn native_http_request_accepts_python_arguments_across_engines() {
+    if !gcc_available() || !python_available() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let s = Sandbox::new();
+    s.write(
+        "http_values.py",
+        &format!("method = 'POST'\nurl = 'http://{endpoint}/sample'\nheaders = ['X-Trace: bridge']\nbody = b'PING'\nlimit = 4\ntimeout = 2000\n"),
+    );
+    let script = s.write(
+        "dynamic-http.gak",
+        "requires { python.exec, net.connect }\nimport py.http_values\nfrom std.net import request, status, body, header_count\nfrom std.binary import size, extract\nfrom std.bytes import to_hex\nlet reply = request(http_values.method, http_values.url, http_values.headers, http_values.body, http_values.limit, http_values.timeout)\nprint status(reply)\nprint header_count(reply)\nprint size(body(reply))\nprint to_hex(extract(body(reply), 0, size(body(reply))))\n",
+    );
+    let built = s.compile(&script);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    if TcpStream::connect(probe.local_addr().unwrap()).is_err() {
+        eprintln!("loopback TCP is unavailable; HTTP execution skipped");
+        return;
+    }
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let mut stream = accept_bounded(&listener);
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !request.ends_with(b"PING") {
+                let count = stream.read(&mut chunk).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&chunk[..count]);
+            }
+            assert!(request.starts_with(b"POST /sample HTTP/1.1\r\n"));
+            assert!(String::from_utf8_lossy(&request).to_ascii_lowercase().contains("x-trace: bridge\r\n"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPONG").unwrap();
+        }
+    });
+    let mut reference = None;
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command(), "--allow-connect", &endpoint])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        if let Some(expected) = &reference {
+            assert_eq!(&output.stdout, expected, "{engine}");
+        } else {
+            reference = Some(output.stdout);
+        }
+    }
+    let native = Command::new(executable)
+        .args(["--allow-python", python_command(), "--allow-connect", &endpoint])
+        .output().unwrap();
+    server.join().unwrap();
+    assert!(native.status.success(), "native: {}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, reference.unwrap());
 }
 
 #[test]

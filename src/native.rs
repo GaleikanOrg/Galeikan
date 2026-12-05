@@ -5310,7 +5310,7 @@ impl Codegen {
             let mut slots = [0_usize; 3];
             for (index, argument) in args.iter().enumerate() {
                 let expected = if index == 0 { Scalar::Str } else { Scalar::Int };
-                if self.expr(argument, scope)? != expected {
+                if self.expr_expected(argument, scope, Some(expected))? != expected {
                     return Err(format!("net.{name} argument {} has the wrong type", index + 1));
                 }
                 slots[index] = self.reserve_slot()?;
@@ -5324,11 +5324,23 @@ impl Codegen {
         if name == "request" && args.len() == 6 {
             let mut slots = Vec::with_capacity(6);
             for (index, argument) in args.iter().enumerate() {
-                let kind = self.expr(argument, scope)?;
+                let expected_kind = match index {
+                    0 | 1 => Scalar::Str,
+                    2 => Scalar::ListStr,
+                    _ => Scalar::Int,
+                };
+                let kind = if index == 3 {
+                    self.expr(argument, scope)?
+                } else {
+                    self.expr_expected(argument, scope, Some(expected_kind))?
+                };
+                if index == 3 && kind == Scalar::PythonDynamic {
+                    self.unbox_dynamic_net_payload("net.request")?;
+                }
                 let valid = match index {
                     0 | 1 => kind == Scalar::Str,
                     2 => matches!(kind, Scalar::ListStr | Scalar::ListEmpty),
-                    3 => matches!(kind, Scalar::Str | Scalar::Bytes),
+                    3 => matches!(kind, Scalar::Str | Scalar::Bytes | Scalar::PythonDynamic),
                     _ => kind == Scalar::Int,
                 };
                 if !valid {
@@ -5371,7 +5383,7 @@ impl Codegen {
             }
             let response = self.reserve_slot()?;
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", response * 8).unwrap();
-            if self.expr(&args[1], scope)? != Scalar::Int {
+            if self.expr_expected(&args[1], scope, Some(Scalar::Int))? != Scalar::Int {
                 return Err(format!("net.{name} index must be i64"));
             }
             writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    mov {}, {}\n    call gak_native_net_response_header_field", self.arg0(), response * 8, self.arg1(), self.arg2(), if name == "header_name" { 0 } else { 1 }).unwrap();
@@ -5392,7 +5404,7 @@ impl Codegen {
             }
             let response = self.reserve_slot()?;
             writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", response * 8).unwrap();
-            if self.expr(&args[1], scope)? != Scalar::Str {
+            if self.expr_expected(&args[1], scope, Some(Scalar::Str))? != Scalar::Str {
                 return Err("net.headers name must be str".into());
             }
             writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_net_response_headers", self.arg0(), response * 8, self.arg1()).unwrap();
@@ -5403,7 +5415,7 @@ impl Codegen {
         if name == "fetch" && args.len() == 3 {
             let mut slots = [0; 3];
             for (index, argument) in args.iter().enumerate() {
-                let kind = self.expr(argument, scope)?;
+                let kind = self.expr_expected(argument, scope, Some(if index == 0 { Scalar::Str } else { Scalar::Int }))?;
                 if kind != if index == 0 { Scalar::Str } else { Scalar::Int } {
                     return Err(format!("net.fetch argument {} has the wrong type", index + 1));
                 }
@@ -5422,10 +5434,17 @@ impl Codegen {
         }
         let mut slots = Vec::with_capacity(5);
         for (index, argument) in args.iter().enumerate() {
-            let kind = self.expr(argument, scope)?;
+            let kind = if index == 2 {
+                self.expr(argument, scope)?
+            } else {
+                self.expr_expected(argument, scope, Some(if index == 0 { Scalar::Str } else { Scalar::Int }))?
+            };
+            if index == 2 && kind == Scalar::PythonDynamic {
+                self.unbox_dynamic_net_payload(&format!("net.{name}"))?;
+            }
             let expected = match index {
                 0 => kind == Scalar::Str,
-                2 => matches!(kind, Scalar::Str | Scalar::Bytes),
+                2 => matches!(kind, Scalar::Str | Scalar::Bytes | Scalar::PythonDynamic),
                 _ => kind == Scalar::Int,
             };
             if !expected {
@@ -5465,6 +5484,13 @@ impl Codegen {
         self.process_source_result()?;
         self.uses_net = true;
         Ok(Scalar::Source)
+    }
+
+    fn unbox_dynamic_net_payload(&mut self, operation: &str) -> Result<(), String> {
+        let ready = self.label();
+        let message = self.literal(&format!("{operation} expects str or bytes"))?;
+        writeln!(self.code, "    mov r10, QWORD PTR [rax]\n    cmp r10, 4\n    je {ready}\n    cmp r10, 5\n    je {ready}\n    lea rax, [rip+{message}]\n    jmp gak_python_error_dynamic\n{ready}:\n    mov rax, QWORD PTR [rax+8]").unwrap();
+        Ok(())
     }
 
     fn formats_call(
