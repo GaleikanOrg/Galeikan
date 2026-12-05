@@ -8116,7 +8116,7 @@ impl Codegen {
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
         if matches!(name, "find" | "contains") && matches!(args.len(), 2 | 3) {
-            if self.expr(&args[0], scope)? != Scalar::Source {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Source))? != Scalar::Source {
                 return Err(format!("binary.{name} expects Source"));
             }
             let source_slot = self.reserve_slot()?;
@@ -8158,7 +8158,7 @@ impl Codegen {
             ("from_hex", _) => self.bytes_call("from_hex", args, scope),
             ("glibc_chunk_offsets", args) if args.len() == 3 || args.len() == 4 => {
                 let (source, start, max_chunks) = (&args[0], &args[1], &args[2]);
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.glibc_chunk_offsets expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8187,7 +8187,7 @@ impl Codegen {
                 Ok(Scalar::Offsets)
             }
             ("glibc_chunk_size" | "glibc_chunk_flags" | "glibc_chunk_prev_size_u64", [source, offset]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("binary.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8308,7 +8308,7 @@ impl Codegen {
                 Ok(Scalar::ListInt)
             }
             ("entropy", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.entropy expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8317,7 +8317,7 @@ impl Codegen {
                 Ok(Scalar::Observation)
             }
             ("entropy_windows", [source, window, step]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.entropy_windows expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8346,7 +8346,7 @@ impl Codegen {
             }
             ("bits" | "signed_bits", [source, offset, count, order]) => {
                 self.uses_bits = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err(format!("binary.{name} expects Source"));
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8392,7 +8392,7 @@ impl Codegen {
             }
             ("patch_bits" | "patch_signed_bits", [source, offset, count, value, order]) => {
                 self.uses_bits = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.patch_bits expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8462,7 +8462,7 @@ impl Codegen {
                 Ok(Scalar::Source)
             }
             ("deep", [source, offset, decoder]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.deep expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8609,7 +8609,7 @@ impl Codegen {
                 })
             }
             ("hexdump", [source]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.hexdump expects Source".into());
                 }
                 let ready = self.label();
@@ -8617,7 +8617,7 @@ impl Codegen {
                 Ok(Scalar::Str)
             }
             ("hexdump", [source, offset, length]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.hexdump expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8645,7 +8645,7 @@ impl Codegen {
             }
             ("read_text", [source, offset, max_chars, encoding]) => {
                 self.uses_text = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.read_text expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8690,7 +8690,7 @@ impl Codegen {
             }
             ("read_cstring", [source, offset, max_bytes]) => {
                 self.uses_text = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.read_cstring expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8725,7 +8725,7 @@ impl Codegen {
             }
             ("read_utf8", [source, offset, length]) => {
                 self.uses_text = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.read_utf8 expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8756,7 +8756,7 @@ impl Codegen {
             }
             ("read_wstring", [source, offset, max_units, encoding]) => {
                 self.uses_text = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.read_wstring expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8820,7 +8820,7 @@ impl Codegen {
             }
             ("strings", [source, minimum, encoding]) => {
                 self.uses_text = true;
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.strings expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8867,12 +8867,12 @@ impl Codegen {
                 Ok(Scalar::Offsets)
             }
             ("diff", [left, right, limit]) => {
-                if self.expr(left, scope)? != Scalar::Source {
+                if self.expr_expected(left, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.diff left must be Source".into());
                 }
                 let left_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
-                if self.expr(right, scope)? != Scalar::Source {
+                if self.expr_expected(right, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.diff right must be Source".into());
                 }
                 let right_slot = self.reserve_slot()?;
@@ -8884,12 +8884,12 @@ impl Codegen {
                 Ok(Scalar::Diff)
             }
             ("bit_distance", [left, right]) => {
-                if self.expr(left, scope)? != Scalar::Source {
+                if self.expr_expected(left, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.bit_distance left must be Source".into());
                 }
                 let left_slot = self.reserve_slot()?;
                 writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", left_slot * 8).unwrap();
-                if self.expr(right, scope)? != Scalar::Source {
+                if self.expr_expected(right, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.bit_distance right must be Source".into());
                 }
                 writeln!(self.code, "    mov rdx, rax\n    mov rax, QWORD PTR [rbp-{}]\n    mov r10, QWORD PTR [rax+24]\n    sub r10, QWORD PTR [rax+16]\n    mov r11, QWORD PTR [rdx+24]\n    sub r11, QWORD PTR [rdx+16]\n    cmp r10, r11\n    jne gak_bit_distance_length\n    call gak_bit_distance_source", left_slot * 8).unwrap();
@@ -8911,7 +8911,7 @@ impl Codegen {
                 Ok(Scalar::Int)
             }
             ("patch", [source, offset, replacement]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.patch expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8938,7 +8938,7 @@ impl Codegen {
                 Ok(Scalar::Source)
             }
             ("splice", [source, offset, removed, replacement]) => {
-                if self.expr(source, scope)? != Scalar::Source {
+                if self.expr_expected(source, scope, Some(Scalar::Source))? != Scalar::Source {
                     return Err("binary.splice expects Source".into());
                 }
                 let source_slot = self.reserve_slot()?;
@@ -8977,7 +8977,11 @@ impl Codegen {
                 Ok(Scalar::Source)
             }
             ("extract" | "view", [data, offset, length]) => {
-                let kind = self.expr(data, scope)?;
+                let kind = if name == "view" {
+                    self.expr_expected(data, scope, Some(Scalar::Source))?
+                } else {
+                    self.expr(data, scope)?
+                };
                 if !matches!(kind, Scalar::Bytes | Scalar::Source)
                     || (name == "view" && kind != Scalar::Source)
                 {
