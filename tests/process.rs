@@ -1127,9 +1127,10 @@ sys.stdin.read(1)
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("galeikan-region-compare-{pid}-{id}"));
     fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("helper.py"), "def seven():\n    return 7\n").unwrap();
     let script = root.join("compare.gaks");
     fs::write(&script, format!(
-        "requires {{ process.inspect }}\nimport std.binary\nimport std.bytes\nimport std.process\nfrom std.result import is_error\nfn bad_range(region: Region, baseline: Source) -> Result<Diff> = process.compare_region(region, baseline, process.size(region), 4)\nfn bad_limit(region: Region, baseline: Source, offset: i64) -> Result<Diff> = process.compare_region(region, baseline, offset, 10001)\nlet maps = process.regions({pid})\nlet region = process.locate_u64(maps, {}u64)\nlet baseline = binary.snapshot(bytes.from_hex(\"47414b00\"))\nlet offset = process.offset_u64(region, {}u64)\nlet diff = process.compare_region(region, baseline, offset, 4)\nprint is_error(bad_range(region, baseline))\nprint is_error(bad_limit(region, baseline, offset))\nprint binary.diff_count(diff)\nif binary.diff_count(diff) > 0 {{\n    print binary.diff_offsets(diff)[0]\n}} else {{\n    print -1\n}}\n",
+        "requires {{ process.inspect, python.exec }}\nimport py.helper\nimport std.binary\nimport std.bytes\nimport std.process\nimport std.result\nfrom std.result import is_error\nfn original() -> Result<Source> = result.ok(binary.snapshot(bytes.from_hex(\"47414b00\")))\nfn bad_range(region: Region, baseline: Source) -> Result<Diff> = process.compare_region(region, baseline, process.size(region), 4)\nfn bad_limit(region: Region, baseline: Source, offset: i64) -> Result<Diff> = process.compare_region(region, baseline, offset, 10001)\nlet maps = process.regions({pid})\nlet region = process.locate_u64(maps, {}u64)\nlet baseline = result.recover(if true {{ original() }} else {{ result.ok(helper.seven()) }}, binary.snapshot(bytes.from_hex(\"00000000\")))\nlet offset = process.offset_u64(region, {}u64)\nlet diff = process.compare_region(region, baseline, offset, 4)\nprint is_error(bad_range(region, baseline))\nprint is_error(bad_limit(region, baseline, offset))\nprint binary.diff_count(diff)\nif binary.diff_count(diff) > 0 {{\n    print binary.diff_offsets(diff)[0]\n}} else {{\n    print -1\n}}\n",
         helper.address, helper.address,
     )).unwrap();
     let galeikan = env!("CARGO_BIN_EXE_galeikan");
@@ -1138,22 +1139,29 @@ sys.stdin.read(1)
     let checked = Command::new(galeikan).arg("check").arg(&undeclared).output().unwrap();
     assert!(!checked.status.success());
     assert!(String::from_utf8_lossy(&checked.stderr).contains("process.inspect"));
+    let built_bundle = Command::new(galeikan).arg("build").arg(&script).output().unwrap();
+    assert!(built_bundle.status.success(), "{}", String::from_utf8_lossy(&built_bundle.stderr));
     let executable = if Command::new("gcc").arg("--version").output().is_ok() {
         let built = Command::new(galeikan).arg("compile").arg(&script).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         Some(PathBuf::from(String::from_utf8(built.stdout).unwrap().trim()))
     } else { None };
     let run = |engine: &str| {
+        let python = if cfg!(windows) { "python" } else { "python3" };
         if engine == "native" {
-            Command::new(executable.as_ref().unwrap()).args(["--allow-process", &pid.to_string()])
+            Command::new(executable.as_ref().unwrap()).args(["--allow-process", &pid.to_string(), "--allow-python", python])
+                .output().unwrap()
+        } else if engine == "bundle" {
+            Command::new(galeikan).arg("exec").arg(script.with_extension("gakb"))
+                .args(["--allow-process", &pid.to_string(), "--allow-python", python])
                 .output().unwrap()
         } else {
             Command::new(galeikan).arg("run").arg(&script)
-                .args(["--engine", engine, "--allow-process", &pid.to_string()])
+                .args(["--engine", engine, "--allow-process", &pid.to_string(), "--allow-python", python])
                 .output().unwrap()
         }
     };
-    for engine in ["ast", "vm", "native"] {
+    for engine in ["ast", "vm", "bundle", "native"] {
         if engine == "native" && executable.is_none() { continue; }
         let output = run(engine);
         assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
@@ -1163,11 +1171,32 @@ sys.stdin.read(1)
     let mut acknowledgement = String::new();
     BufReader::new(helper.child.stdout.as_mut().unwrap()).read_line(&mut acknowledgement).unwrap();
     assert_eq!(acknowledgement.trim(), "changed");
-    for engine in ["ast", "vm", "native"] {
+    for engine in ["ast", "vm", "bundle", "native"] {
         if engine == "native" && executable.is_none() { continue; }
         let output = run(engine);
         assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.stdout, b"true\ntrue\n1\n1\n", "{engine}");
+    }
+    let wrong = root.join("wrong-baseline.gaks");
+    fs::write(&wrong, format!(
+        "requires {{ process.inspect, python.exec }}\nimport py.helper\nimport std.process\nlet maps = process.regions({pid})\nlet region = process.locate_u64(maps, {}u64)\nlet baseline = helper.seven()\nprint process.compare_region(region, baseline, 0, 4)\n",
+        helper.address,
+    )).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    for engine in ["ast", "vm"] {
+        let output = Command::new(galeikan).arg("run").arg(&wrong)
+            .args(["--engine", engine, "--allow-process", &pid.to_string(), "--allow-python", python])
+            .output().unwrap();
+        assert!(!output.status.success(), "{engine} accepted integer baseline");
+    }
+    if executable.is_some() {
+        let built = Command::new(galeikan).arg("compile").arg(&wrong).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let wrong_executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let output = Command::new(wrong_executable)
+            .args(["--allow-process", &pid.to_string(), "--allow-python", python])
+            .output().unwrap();
+        assert!(!output.status.success(), "native accepted integer baseline");
     }
     fs::remove_dir_all(root).unwrap();
 }

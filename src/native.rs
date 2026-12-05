@@ -5186,7 +5186,7 @@ impl Codegen {
                     (offset, Scalar::Int),
                     (limit, Scalar::Int),
                 ] {
-                    if self.expr(argument, scope)? != expected {
+                    if self.expr_expected(argument, scope, Some(expected))? != expected {
                         return Err("process.compare_region expects Region, Source, i64, i64".into());
                     }
                     let slot = self.reserve_slot()?;
