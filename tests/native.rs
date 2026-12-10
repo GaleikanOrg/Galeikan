@@ -8612,6 +8612,65 @@ fn generated_integer_expressions_match_ast_vm_and_native() {
 }
 
 #[test]
+fn generated_class_loops_match_ast_vm_bundle_and_native() {
+    let s = Sandbox::new();
+    let mut source = String::from(
+        "from std.iter import range\nclass Counter {\n    seed: i64\n    fn fold(limit: i64, step: i64) -> i64 {\n        var total: i64 = self.seed\n        for index in range(limit) {\n            if index % 2 == 0 {\n                total += index * step\n            } else {\n                total -= index\n            }\n        }\n        return total\n    }\n}\nfn evaluate(seed: i64, limit: i64, step: i64) -> i64 = Counter(seed).fold(limit, step)\n",
+    );
+    let mut expected = String::new();
+    let mut state = 0x4d59_5df4_d0f3_3173_u64;
+    for _ in 0..32 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let seed = (state % 201) as i64 - 100;
+        let limit = ((state >> 11) % 17) as i64;
+        let step = ((state >> 23) % 11) as i64 - 5;
+        source.push_str(&format!("print evaluate({seed}, {limit}, {step})\n"));
+        let mut total = seed;
+        for index in 0..limit {
+            if index % 2 == 0 {
+                total += index * step;
+            } else {
+                total -= index;
+            }
+        }
+        expected.push_str(&format!("{total}\n"));
+    }
+    let script = s.write("generated-class-loops.gak", &source);
+    for engine in ["ast", "vm"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run")
+            .arg(&script)
+            .args(["--engine", engine])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{engine}: {}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout, expected.as_bytes(), "{engine}");
+    }
+    let built_bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("build")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(built_bundle.status.success(), "{}", String::from_utf8_lossy(&built_bundle.stderr));
+    let bundle = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("exec")
+        .arg(script.with_extension("gakb"))
+        .output()
+        .unwrap();
+    assert!(bundle.status.success(), "{}", String::from_utf8_lossy(&bundle.stderr));
+    assert_eq!(bundle.stdout, expected.as_bytes(), "bundle");
+    if !gcc_available() {
+        return;
+    }
+    let compiled = s.compile(&script);
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let executable = PathBuf::from(String::from_utf8(compiled.stdout).unwrap().trim());
+    let native = Command::new(executable).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, expected.as_bytes(), "native");
+}
+
+#[test]
 fn native_class_methods_match_vm_across_modules_and_nested_fields() {
     if !gcc_available() {
         return;
