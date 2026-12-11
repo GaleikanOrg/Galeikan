@@ -6058,6 +6058,39 @@ fn native_python_package_relative_imports_match_vm() {
 }
 
 #[test]
+fn python_top_level_modules_have_distinct_registered_identities() {
+    if !python_available() { return; }
+    let s = Sandbox::new();
+    for (name, value) in [("alpha", 41), ("beta", 42)] {
+        s.write(
+            &format!("{name}.py"),
+            &format!("from __future__ import annotations\nfrom dataclasses import dataclass\n@dataclass\nclass Record:\n    value: int\ndef identity():\n    return __name__\ndef number():\n    return Record({value}).value\n"),
+        );
+    }
+    let script = s.write(
+        "main.gak",
+        "requires { python.exec }\nimport py.alpha\nimport py.beta\nlet first: str = alpha.identity()\nlet second: str = beta.identity()\nlet left: i64 = alpha.number()\nlet right: i64 = beta.number()\nprint first == second\nprint left\nprint right\n",
+    );
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script)
+            .args(["--engine", engine, "--allow-python", python_command()])
+            .output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"false\n41\n42\n", "{engine}");
+    }
+    if gcc_available() {
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let output = Command::new(executable)
+            .args(["--allow-python", python_command()]).output().unwrap();
+        assert!(output.status.success(), "native: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"false\n41\n42\n");
+    }
+}
+
+#[test]
 fn standalone_calls_execute_across_ast_vm_bundle_and_native() {
     if !gcc_available() {
         return;

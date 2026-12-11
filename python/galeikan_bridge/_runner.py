@@ -29,7 +29,8 @@ def module_identity(path):
     if len(parts) == 1 and stem != "__init__":
         if directory not in sys.path:
             sys.path.insert(0, directory)
-        return "galeikan_user_module", False
+        identity = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()[:16]
+        return "_galeikan_user_" + identity, True
     namespace = "_galeikan_" + hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
     if namespace not in sys.modules:
         package = types.ModuleType(namespace)
