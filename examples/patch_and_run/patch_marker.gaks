@@ -1,0 +1,24 @@
+# Inspect a small executable and save a copy with one same-length string patch.
+# Run with: galeikan run patch_marker.gaks --allow-read <input-dir> --allow-write <output-dir> -- <input-executable> <output-executable>
+requires { file.read, file.write }
+import std.binary
+import std.bytes
+import std.cli
+import std.file
+import std.formats
+
+fn patch_unique(source: Source, report: Format) -> Source {
+    assert(formats.kind(report) == "pe" or formats.kind(report) == "elf", "expected a PE or ELF executable")
+    let matches = binary.hunt(source, "GALEIKAN_DEMO_OLD")
+    assert(len(matches) == 1, "expected exactly one marker in the executable")
+    return binary.patch(source, matches[0], bytes.from_utf8("GALEIKAN_DEMO_NEW"))
+}
+
+let original = binary.analyze(cli.arg(0), 67108864)
+let report = formats.probe(original)
+let patched = patch_unique(original, report)
+
+print formats.kind(report)
+print binary.sha256(original)
+print binary.sha256(patched)
+print file.write(cli.arg(1), patched)

@@ -1,6 +1,6 @@
 # Galeikan technical reference
 
-This reference describes the **current Galeikan development tree after 0.1.0 Preview 4**. New functions here are not necessarily present in the downloadable Preview 4 packages. The [Preview 4 reference](../packaging/docs/technical-preview4.md) records that release; the [Preview 3 technical review](technical-review-preview3.md) is retained as an earlier archive. This remains a development API rather than a stable contract.
+This reference describes **Galeikan 0.1.0 Preview 5**. It is the function and command catalog shipped in the Preview 5 packages. The API remains a development preview rather than a stable contract.
 
 Use this page to find current functions by module, learn what each group returns, and identify permission requirements. Each function group below gives its present purpose; a name in this reference does not imply that every execution engine supports every argument form. Test the exact source on the intended engine and platform.
 
@@ -8,7 +8,7 @@ Use this page to find current functions by module, learn what each group returns
 
 ## Availability and conventions
 
-Preview 4 introduced `binary.histogram`, `process.heap_candidates`, `process.pointer_refs_u64`, and `process.read_pointer_u64`. The current development tree additionally has ELF load-segment, note, and core-file mapping accessors, `file.write_text`, `asm.block_predecessors`, `asm.block_scc`, and `check <source> --native`. The latter runs native code generation without creating an executable; it does not check toolchain availability, linking, or runtime behavior. The AST interpreter and VM cover more language constructs than the native compiler; see the [native coverage audit](native-coverage.md) and compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
+Preview 5 includes ELF load-segment, note, and core-file accessors; PE resources; DNS, TLS ClientHello, PCAP, and packet-header views; `file.write_text`; process-region comparisons; bounded glibc chunk readers; and `check <source> --native`. The latter runs native code generation without creating an executable; it does not check toolchain availability, linking, or runtime behavior. The AST interpreter and VM cover more language constructs than the native compiler; see the [native coverage audit](native-coverage.md) and compile and test a program before relying on native delivery. All byte counts and offsets are bounded; invalid ranges return errors. Functions that access files, processes, networks, Python, or raw syscalls require the corresponding declared effect and runtime grant.
 
 Functions are written below without the `std.` prefix for readability: `binary.deep` means `std.binary.deep` after importing `std.binary`. A vertical bar in a table groups related calls; it does not indicate that they all take the same arguments or return the same type.
 
@@ -17,7 +17,7 @@ Functions are written below without the `std.` prefix for readability: `binary.d
 | Command | Purpose |
 | --- | --- |
 | `galeikan check <source>` | Parse and check a `.gak` or `.gaks` file without executing its effects. |
-| `galeikan check <source> --native` | Development tree: check the native compiler's supported subset and generate code in memory; do not link or write an executable. |
+| `galeikan check <source> --native` | Check the native compiler's supported subset and generate code in memory; do not link or write an executable. |
 | `galeikan run <source> [--engine ast\|vm]` | Execute source in the AST interpreter (default) or bytecode VM. |
 | `galeikan build <source>` | Write a versioned `.gakb` bytecode bundle. |
 | `galeikan inspect <bundle.gakb>` | Validate and describe a bytecode bundle without executing it. |
@@ -27,7 +27,7 @@ Functions are written below without the `std.` prefix for readability: `binary.d
 | `galeikan serve <source\|bundle>` | Keep a JSON-lines function-call session alive for clients such as the Python bridge. |
 | `galeikan lock <project-dir>` | Resolve project-local packages and write their lock data. |
 | `galeikan verify-case <case.json>` | Check a recorded case's hashes and lineage without rerunning its source. |
-| `galeikan debug <executable> [--at-entry \| --break-at ADDRESS] [--registers] [--memory ADDRESS:LENGTH] --max-steps <n> [-- args...]` | Development tree: launch and single-step an x86-64 Linux target with bounded iced-x86 trace output; optionally start at its executable entry or a known absolute runtime address and show register values or up to 256 bytes from a fixed address at each stop. See the [live debugger preview](live-debugger.md). |
+| `galeikan debug <executable> [--at-entry \| --break-at ADDRESS] [--registers] [--memory ADDRESS:LENGTH] --max-steps <n> [-- args...]` | Launch and single-step an x86-64 Linux target with bounded iced-x86 trace output; optionally start at its executable entry or a known absolute runtime address and show register values or up to 256 bytes from a fixed address at each stop. See the [live debugger preview](live-debugger.md). |
 | `galeikan --help`, `--version` | Show command usage or the core package version. |
 
 `run`, `exec`, `call`, and `serve` accept applicable permission flags. `run` and `exec` can write a case with `--case <output.json>`. Native executables can run programs declaring `case.write`, but currently reject `--case` because native case archive export is not implemented. Arguments after `--` are passed to the Galeikan program and read with `std.cli`. The compiler's generated file uses `.exe` on Windows and `.native` on Linux. The CLI package version is currently `0.1.0`. Distribution builds have their own preview label.

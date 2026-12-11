@@ -49,6 +49,68 @@ galeikan run patch.gaks --allow-write output
 
 `file.write` creates a new binary file and rejects an existing destination. For UTF-8 notes or automation output, use `file.write_text("output/notes.txt", "Reviewed\n")` with the same declaration and grant. Derived `Source` values retain lineage to their input. For PE or ELF files, use `binary.analyze(path, max_bytes)` with a declared `file.read` effect and `--allow-read` grant, then `formats.probe` to inspect format metadata. Parsing a format does not execute it.
 
+## Inspect, patch, compile, and run a real executable
+
+The repository includes a complete, harmless fixture in [`examples/patch_and_run`](../examples/patch_and_run/). `marker.c` prints `GALEIKAN_DEMO_OLD`. The Galeikan script reads the resulting PE or ELF executable, checks its format, requires exactly one occurrence of that marker, replaces it with the same-length `GALEIKAN_DEMO_NEW`, and saves a separate executable. It prints the input and output SHA-256 hashes. The script does not launch the binary itself; the final shell command below does that explicitly.
+
+```galeikan
+requires { file.read, file.write }
+import std.binary
+import std.bytes
+import std.cli
+import std.file
+import std.formats
+
+fn patch_unique(source: Source, report: Format) -> Source {
+    assert(formats.kind(report) == "pe" or formats.kind(report) == "elf", "expected a PE or ELF executable")
+    let matches = binary.hunt(source, "GALEIKAN_DEMO_OLD")
+    assert(len(matches) == 1, "expected exactly one marker in the executable")
+    return binary.patch(source, matches[0], bytes.from_utf8("GALEIKAN_DEMO_NEW"))
+}
+
+let original = binary.analyze(cli.arg(0), 67108864)
+let report = formats.probe(original)
+let patched = patch_unique(original, report)
+print formats.kind(report)
+print binary.sha256(original)
+print binary.sha256(patched)
+print file.write(cli.arg(1), patched)
+```
+
+From the repository root on Linux x86-64, with GCC installed:
+
+```sh
+mkdir -p demo-output
+gcc -O0 -o demo-output/marker examples/patch_and_run/marker.c
+galeikan check examples/patch_and_run/patch_marker.gaks --native
+galeikan run examples/patch_and_run/patch_marker.gaks --allow-read demo-output --allow-write demo-output -- demo-output/marker demo-output/patched-script
+chmod +x demo-output/patched-script
+./demo-output/marker
+./demo-output/patched-script
+galeikan compile examples/patch_and_run/patch_marker.gaks
+./examples/patch_and_run/patch_marker.gaks.native --allow-read demo-output --allow-write demo-output -- demo-output/marker demo-output/patched-native
+chmod +x demo-output/patched-native
+./demo-output/patched-native
+```
+
+The first executable prints `GALEIKAN_DEMO_OLD`; each patched copy prints `GALEIKAN_DEMO_NEW`. On Linux, `chmod +x` is necessary because `file.write` creates a new data file without copying executable permissions. Run only the fixture you built yourself.
+
+On Windows x64, use a Windows GCC toolchain and PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force demo-output | Out-Null
+gcc -O0 -o demo-output\marker.exe examples\patch_and_run\marker.c
+galeikan check examples\patch_and_run\patch_marker.gaks --native
+galeikan run examples\patch_and_run\patch_marker.gaks --allow-read demo-output --allow-write demo-output -- demo-output\marker.exe demo-output\patched-script.exe
+.\demo-output\marker.exe
+.\demo-output\patched-script.exe
+galeikan compile examples\patch_and_run\patch_marker.gaks
+.\examples\patch_and_run\patch_marker.gaks.exe --allow-read demo-output --allow-write demo-output -- demo-output\marker.exe demo-output\patched-native.exe
+.\demo-output\patched-native.exe
+```
+
+Use fresh output filenames for repeated runs: `file.write` refuses to replace an existing file. `--allow-read` and `--allow-write` are separate grants. For the VM, repeat the `run` command with `--engine vm` and another output path. `galeikan build` and `galeikan exec` also run the script as bytecode. The native compiler should be tested on the target operating system; `check --native` is only a preflight.
+
 ## Inspect a candidate instruction sequence
 
 `asm.ret_gadget_starts` scans a bounded visible `Source` for straight-line x86 instruction sequences ending in a near `ret`. The result contains candidate offsets, not a claim that those bytes are reachable or executable. Decode a selected offset with `asm.linear_source` and inspect each instruction before drawing a conclusion. See [ret_gadget_starts.gak](../examples/ret_gadget_starts.gak) for a runnable example. The third argument of `linear_source` is the address assigned to the first decoded instruction; derive it from a trusted file-to-virtual-address mapping if it should represent a real address.

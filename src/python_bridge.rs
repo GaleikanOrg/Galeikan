@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RUNNER: &str = include_str!("../python/galeikan_bridge/_runner.py");
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -46,15 +46,20 @@ pub struct Session {
     responses: mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
     stderr: Arc<Mutex<StderrCapture>>,
     broken: bool,
+    timeout: Duration,
 }
 
 impl Session {
     pub fn start(executable: &Path) -> Result<Self, String> {
+        Self::start_with_runner(executable, RUNNER)
+    }
+
+    fn start_with_runner(executable: &Path, runner: &str) -> Result<Self, String> {
         let mut child = Command::new(executable)
             .arg("-I")
             .arg("-B")
             .arg("-c")
-            .arg(RUNNER)
+            .arg(runner)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -102,6 +107,7 @@ impl Session {
             responses,
             stderr: captured,
             broken: false,
+            timeout: TIMEOUT,
         })
     }
 
@@ -173,14 +179,35 @@ impl Session {
             return Err("Python request exceeds 1 MiB".into());
         }
         packet.push(b'\n');
+        let deadline = Instant::now() + self.timeout;
         let stdin = self.stdin.clone();
-        let writer = thread::spawn(move || {
-            stdin
+        let (write_sender, write_result) = mpsc::channel();
+        thread::spawn(move || {
+            let result = stdin
                 .lock()
-                .map_err(|_| io::Error::other("Python stdin lock failed"))?
-                .write_all(&packet)
+                .map_err(|_| io::Error::other("Python stdin lock failed"))
+                .and_then(|mut pipe| pipe.write_all(&packet));
+            let _ = write_sender.send(result);
         });
-        let message = match self.responses.recv_timeout(TIMEOUT) {
+        match write_result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.stop();
+                return Err(format!("Python request write failed: {error}"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.stop();
+                return Err("Python call timed out after 10 seconds".into());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.stop();
+                return Err("Python stdin writer failed".into());
+            }
+        }
+        let message = match self
+            .responses
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
             Ok(Ok(message)) => message,
             Ok(Err(error)) => {
                 self.stop();
@@ -195,17 +222,6 @@ impl Session {
                 return Err(format!("Python process failed: {}", self.stderr_snapshot()));
             }
         };
-        let write_result = match writer.join() {
-            Ok(result) => result,
-            Err(_) => {
-                self.stop();
-                return Err("Python stdin writer failed".into());
-            }
-        };
-        if let Err(error) = write_result {
-            self.stop();
-            return Err(format!("Python request write failed: {error}"));
-        }
         if message.1 || message.0.len() > MAX_MESSAGE {
             self.stop();
             return Err("Python output exceeds 1 MiB".into());
@@ -253,5 +269,32 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsolicited_response_cannot_block_on_an_unread_request() {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        if Command::new(python).arg("--version").output().is_err() {
+            return;
+        }
+        let runner = "import sys, time\nsys.stdout.write('{\"ok\":true,\"value\":1}\\n')\nsys.stdout.flush()\ntime.sleep(30)";
+        let mut session = Session::start_with_runner(Path::new(python), runner).unwrap();
+        session.timeout = Duration::from_millis(250);
+        let started = Instant::now();
+        let result = session.request(
+            Path::new("unused.py"),
+            "unused",
+            "call",
+            &[Value::String("x".repeat(900_000))],
+            None,
+        );
+        assert_eq!(result.unwrap_err(), "Python call timed out after 10 seconds");
+        assert!(session.broken());
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

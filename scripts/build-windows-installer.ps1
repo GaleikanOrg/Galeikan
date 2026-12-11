@@ -4,6 +4,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+function ConvertTo-WslPath([string]$path) {
+    if ($path -notmatch '^([A-Za-z]):\\(.*)$') { throw "Unsupported WSL path: $path" }
+    return '/mnt/' + $matches[1].ToLowerInvariant() + '/' + $matches[2].Replace('\', '/')
+}
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $distDir = Join-Path $projectRoot 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -24,7 +28,7 @@ $productName = if ($releaseChannel -eq 'stable') {
 if (-not $SkipCargoBuild) {
     Push-Location $projectRoot
     try {
-        cargo build --release
+        cargo build --release --locked
         if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
     } finally { Pop-Location }
 }
@@ -42,7 +46,13 @@ if (-not (Test-Path -LiteralPath $themeVsix)) { throw "Missing VS Code theme: $t
 
 $pathHelper = Join-Path $distDir 'galeikan-path.exe'
 $pathHelperSource = Join-Path $projectRoot 'packaging\windows\path_helper.c'
-& gcc -O2 -std=c11 -Wall -Wextra -Werror -municode -mwindows -static -o $pathHelper $pathHelperSource -ladvapi32 -luser32 -lshell32
+$gcc = Get-Command gcc.exe -ErrorAction SilentlyContinue
+if ($gcc) {
+    & $gcc.Source -O2 -std=c11 -Wall -Wextra -Werror -municode -mwindows -static -o $pathHelper $pathHelperSource -ladvapi32 -luser32 -lshell32
+} else {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { throw 'Windows GCC or WSL MinGW was not found.' }
+    & wsl.exe x86_64-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -municode -mwindows -static -o (ConvertTo-WslPath $pathHelper) (ConvertTo-WslPath $pathHelperSource) -ladvapi32 -luser32 -lshell32
+}
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pathHelper)) { throw 'Galeikan PATH helper build failed' }
 
 $script = Join-Path $projectRoot 'packaging\windows\Galeikan.nsi'
@@ -55,10 +65,6 @@ try {
     } else {
         $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
         if (-not $wsl) { throw 'NSIS makensis was not found; install NSIS or use WSL with makensis.' }
-        function ConvertTo-WslPath([string]$path) {
-            if ($path -notmatch '^([A-Za-z]):\\(.*)$') { throw "Unsupported WSL path: $path" }
-            return '/mnt/' + $matches[1].ToLowerInvariant() + '/' + $matches[2].Replace('\', '/')
-        }
         $rootWsl = ConvertTo-WslPath $projectRoot
         $outputWsl = ConvertTo-WslPath $output
         $scriptWsl = ConvertTo-WslPath $script

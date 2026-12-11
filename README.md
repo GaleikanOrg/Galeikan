@@ -11,22 +11,22 @@
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Debian%2013-16344b?style=flat-square)
 [![VS Code Marketplace](https://img.shields.io/badge/VS%20Code-Marketplace-7ccfff?style=flat-square&logo=visualstudiocode&logoColor=white)](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-language)
 
-**Explore:** [Download](https://github.com/GaleikanOrg/Galeikan/releases) · [Quickstart](docs/quickstart.md) · [Technical reference](docs/technical.md) · [FAQ](docs/faq.md) · [Preview 4 release notes](docs/release-notes-preview4.md) · [Examples](examples/) · [VS Code syntax](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-language) · [VS Code theme](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-eclipse)
+**Explore:** [Download](https://github.com/GaleikanOrg/Galeikan/releases) · [Quickstart](docs/quickstart.md) · [Technical reference](docs/technical.md) · [FAQ](docs/faq.md) · [Preview 5 release notes](docs/release-notes-preview5.md) · [Examples](examples/) · [VS Code syntax](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-language) · [VS Code theme](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-eclipse)
 
 > [!IMPORTANT]
 > Galeikan is a **0.1.0 development preview**. The native compiler supports a smaller subset than the interpreter and VM. Downloads are unsigned, and declared effects are not an operating-system sandbox.
 
 ## Start in a few minutes
 
-Download the **Galeikan** installer for Windows x64 or the Debian 13 amd64 package from [Preview 4](https://github.com/GaleikanOrg/Galeikan/releases/tag/v0.1.0-preview4). The Windows installer adds `galeikan` to your user PATH; open a **new terminal** after setup. The Debian package installs the CLI at `/usr/bin/galeikan`.
+Download the **Galeikan** installer for Windows x64 or the Debian 13 amd64 package from [Preview 5](https://github.com/GaleikanOrg/Galeikan/releases/tag/v0.1.0-preview5). The Windows installer adds `galeikan` to your user PATH; open a **new terminal** after setup. The Debian package installs the CLI at `/usr/bin/galeikan`.
 
 | Download | Current artifact |
 | :--- | :--- |
-| Windows x64 | [Galeikan setup `.exe`](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview4/Galeikan-0.1.0-preview4-windows-x64-setup.exe) |
-| Debian 13 amd64 | [Galeikan `.deb`](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview4/galeikan_0.1.0.preview4_amd64.deb) |
-| Visual Studio Code | [Syntax highlighting](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-language) · [Galeikan Eclipse theme](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-eclipse) · [Preview 4 syntax VSIX](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview4/galeikan-language-0.1.6.vsix) · [Theme VSIX](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview4/galeikan-eclipse-0.1.1.vsix) |
+| Windows x64 | [Galeikan setup `.exe`](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview5/Galeikan-0.1.0-preview5-windows-x64-setup.exe) |
+| Debian 13 amd64 | [Galeikan `.deb`](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview5/galeikan_0.1.0.preview5_amd64.deb) |
+| Visual Studio Code | [Syntax highlighting](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-language) · [Galeikan Eclipse theme](https://marketplace.visualstudio.com/items?itemName=galeikan.galeikan-eclipse) · [Syntax VSIX](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview5/galeikan-language-0.1.6.vsix) · [Theme VSIX](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview5/galeikan-eclipse-0.1.1.vsix) |
 
-The release also includes [SHA-256 checksums](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview4/SHA256SUMS.txt). The Marketplace extensions can be updated independently of the CLI release.
+The release also includes [SHA-256 checksums](https://github.com/GaleikanOrg/Galeikan/releases/download/v0.1.0-preview5/SHA256SUMS.txt). The Marketplace extensions can be updated independently of the CLI release.
 
 The commands below use examples from this repository. Clone it first if you installed a binary package:
 
@@ -58,6 +58,10 @@ galeikan compile examples/native_scalar.gak
 ```
 
 `compile` requires a suitable host x86-64 GCC toolchain. It emits a Windows PE `.exe` on Windows or a Linux ELF `.native` executable on Linux. See the [quickstart](docs/quickstart.md) for effect grants, arguments, and Python interop.
+
+## Inspect, patch, and run an executable
+
+The [complete getting-started workflow](docs/quickstart.md#inspect-patch-compile-and-run-a-real-executable) builds a harmless C program, uses Galeikan to check its PE or ELF format and replace one fixed-length string, writes a new executable, runs it, then compiles and runs the same Galeikan script natively. The [script and fixture](examples/patch_and_run/) are included in the repository and packages. Output paths must be new; on Linux, set the executable bit on the saved copy before running it.
 
 ## One syntax, two ways to work
 

@@ -28,7 +28,7 @@ if [[ "$release_channel" != stable ]]; then
 fi
 linux_target_dir="${GALEIKAN_LINUX_TARGET_DIR:-${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/galeikan-script-target}}"
 if [[ "${1:-}" != --skip-cargo-build ]]; then
-  CARGO_TARGET_DIR="$linux_target_dir" cargo build --release
+  CARGO_TARGET_DIR="$linux_target_dir" cargo build --release --locked
 fi
 binary="$linux_target_dir/release/galeikan"
 decoder="$linux_target_dir/release/libgaleikan_asm.so"
@@ -51,11 +51,9 @@ install -Dm644 python/galeikan_bridge/__init__.py "$staging/usr/share/galeikan/p
 install -Dm644 python/galeikan_bridge/_runner.py "$staging/usr/share/galeikan/python/galeikan_bridge/_runner.py"
 mkdir -p "$staging/usr/share/doc/galeikan/docs" "$staging/usr/share/doc/galeikan/examples"
 for document in quickstart.md technical.md native-coverage.md faq.md \
-                release-notes-preview4.md technical-review-preview3.md; do
+                live-debugger.md release-notes-preview5.md; do
   install -Dm644 "docs/$document" "$staging/usr/share/doc/galeikan/docs/$document"
 done
-install -Dm644 packaging/docs/technical-preview4.md \
-  "$staging/usr/share/doc/galeikan/docs/technical-preview4.md"
 while IFS= read -r -d '' example; do
   target="$staging/usr/share/doc/galeikan/examples/${example#examples/}"
   install -Dm644 "$example" "$target"

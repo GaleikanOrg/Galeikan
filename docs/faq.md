@@ -1,6 +1,6 @@
 # Galeikan FAQ
 
-This FAQ describes Galeikan 0.1.0 Preview 4. See the [quickstart](quickstart.md) for commands and the [technical reference](technical.md) for current signatures and limits.
+This FAQ describes Galeikan 0.1.0 Preview 5. See the [quickstart](quickstart.md) for commands and the [technical reference](technical.md) for current signatures and limits.
 
 ## Language and distribution
 

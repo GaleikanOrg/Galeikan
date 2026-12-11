@@ -6,13 +6,13 @@ This is a development snapshot, not a release compatibility promise. Run from th
 galeikan check path/to/example.gak --native
 ```
 
-On the current tree, 112 of 113 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
+In Preview 5, 113 of 114 `.gak`/`.gaks` files under `examples/` pass this native code-generation preflight. One does not. A successful `check --native` does not prove linking, runtime behavior, or AST/VM parity.
 
 | Gap | Examples | Work needed |
 | --- | --- | --- |
 | Package dependency cannot resolve when checked as a standalone file | `package_demo/vendor/signatures/main.gak` | Check this module in its package/project context; it is not evidence of a code-generation failure. |
 
-For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 113-file scan should be repeated before claiming complete native example coverage.
+For each implementation change, rerun the affected example with AST, VM, and a compiled binary on Windows and Linux where supported. Preserve bounded reads, declared effects, and runtime grants. The full 114-file scan should be repeated before claiming complete native example coverage.
 
 The `standalone_language_examples_match_ast_vm_bundle_and_native` test runs 26 checked-in examples through AST, VM, a saved GAKB bundle, and a native executable, then compares their output. The examples cover core control flow, results, binary views and patches, bounded x86 disassembly, CFG queries, and byte operations. The `local_module_examples_match_ast_vm_bundle_and_native` test applies the same four-mode comparison to three examples with local imports, including mutable module state and imported values. Three Python-bridge examples also run through all four modes. The `Core parity` workflow runs the full Rust test suite on Linux and Windows when repository changes are pushed or proposed. These are regression gates, not proof that every possible Galeikan program is semantically identical across engines.
 

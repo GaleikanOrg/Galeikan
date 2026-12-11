@@ -195,20 +195,22 @@ if ($bundleAssociation -ne 'Galeikan.Bundle' -or
 }
 $productName = (Get-Item -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Galeikan').GetValue('DisplayName')
 if ($productName -ne $expectedProductName) { throw 'Installed product name is not Galeikan' }
-$docNames = @('quickstart.md', 'technical.md', 'native-coverage.md', 'technical-preview4.md', 'technical-review-preview3.md', 'faq.md', 'release-notes-preview4.md')
+$docNames = @('quickstart.md', 'technical.md', 'native-coverage.md', 'live-debugger.md', 'faq.md', 'release-notes-preview5.md')
 foreach ($name in $docNames) {
     $installedDoc = Join-Path $smokeRoot "docs\$name"
-    $sourceDoc = if ($name -eq 'technical-preview4.md') {
-        Join-Path $projectRoot "packaging\docs\$name"
-    } else {
-        Join-Path $projectRoot "docs\$name"
-    }
+    $sourceDoc = Join-Path $projectRoot "docs\$name"
     if (-not (Test-Path -LiteralPath $installedDoc) -or
         (Get-FileHash -LiteralPath $installedDoc -Algorithm SHA256).Hash -ne
         (Get-FileHash -LiteralPath $sourceDoc -Algorithm SHA256).Hash) {
         throw "Installed English documentation differs from source: $name"
     }
 }
+$patchExample = Join-Path $smokeRoot 'examples\patch_and_run\patch_marker.gaks'
+if (-not (Test-Path -LiteralPath (Join-Path $smokeRoot 'examples\patch_and_run\marker.c'))) {
+    throw 'Installer is missing the binary patching fixture'
+}
+& $binary check $patchExample --native
+if ($LASTEXITCODE -ne 0) { throw 'Installed binary patching example failed native preflight' }
 $installedReadme = Join-Path $smokeRoot 'README.md'
 $sourceReadme = Join-Path $projectRoot 'packaging\README.md'
 if (-not (Test-Path -LiteralPath $installedReadme) -or
