@@ -34,6 +34,9 @@ pub(crate) struct ArchiveInput<'a> {
 }
 
 pub(crate) fn write_v3(path: &Path, input: ArchiveInput<'_>) -> Result<(), String> {
+    if input.events.len() > MAX_EVENTS {
+        return Err("case has too many events".into());
+    }
     let program_sha256 = hex_bytes(&Sha256::digest(input.program));
     let mut blobs: BTreeMap<String, &[u8]> = BTreeMap::new();
     for (sha256, bytes) in input.sources {
@@ -92,6 +95,15 @@ pub(crate) fn write_v3(path: &Path, input: ArchiveInput<'_>) -> Result<(), Strin
             "size": bytes.len()
         })).collect::<Vec<_>>(),
     });
+    let mut used = BTreeSet::new();
+    for event in input.events {
+        let value = event.get("value").ok_or("case event has no value")?;
+        verify_value(value, &blobs, &mut used)?;
+    }
+    verify_artifacts(&document, &blobs, &mut used)?;
+    if used.len() != blobs.len() {
+        return Err("case manifest contains unreferenced blobs".into());
+    }
     let payload =
         serde_json::to_vec_pretty(&document).map_err(|e| format!("cannot encode case: {e}"))?;
     if payload.len() > MAX_DOCUMENT {
@@ -339,9 +351,9 @@ fn valid_artifact_path(path: &str, kind: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn verify_artifacts(
+fn verify_artifacts<B: AsRef<[u8]>>(
     document: &Value,
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &BTreeMap<String, B>,
     used: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let artifacts = document
@@ -384,7 +396,8 @@ fn verify_artifacts(
     }
     let program = blobs
         .get(program_sha256)
-        .ok_or("case program blob is missing")?;
+        .ok_or("case program blob is missing")?
+        .as_ref();
     let program_document: Value =
         serde_json::from_slice(program).map_err(|_| "case program blob is invalid JSON")?;
     if program_document.get("entry").and_then(Value::as_str) != Some(entry) {
@@ -470,7 +483,10 @@ fn verify_artifacts(
             .get("size")
             .and_then(Value::as_u64)
             .ok_or("case artifact has no size")?;
-        let data = blobs.get(hash).ok_or("case artifact blob is missing")?;
+        let data = blobs
+            .get(hash)
+            .ok_or("case artifact blob is missing")?
+            .as_ref();
         if size != data.len() as u64 {
             return Err("case artifact size differs from blob".into());
         }
@@ -494,7 +510,7 @@ fn verify_artifacts(
         return Err("case Python artifacts differ from program imports".into());
     }
     if mode == "bundle" {
-        let bytes = &blobs[primary];
+        let bytes = blobs[primary].as_ref();
         if bytes.len() < 48 || &bytes[..8] != b"GAKB\x0a\x00\x00\x00" {
             return Err("case bundle artifact is invalid".into());
         }
@@ -510,9 +526,9 @@ fn verify_artifacts(
     Ok(())
 }
 
-fn verify_value(
+fn verify_value<B: AsRef<[u8]>>(
     value: &Value,
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &BTreeMap<String, B>,
     used: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let Some(object) = value.as_object() else {
@@ -575,11 +591,11 @@ fn verify_value(
     Ok(())
 }
 
-fn verify_value_lineage(
+fn verify_value_lineage<B: AsRef<[u8]>>(
     value: &Value,
     key: &str,
     hash_key: &str,
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &BTreeMap<String, B>,
     used: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let expected = value
@@ -597,9 +613,9 @@ fn verify_value_lineage(
     Ok(())
 }
 
-fn verify_lineage(
+fn verify_lineage<B: AsRef<[u8]>>(
     lineage: &[Value],
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &BTreeMap<String, B>,
     used: &mut BTreeSet<String>,
 ) -> Result<String, String> {
     if lineage.is_empty() || lineage.len() > MAX_LINEAGE {
@@ -613,7 +629,8 @@ fn verify_lineage(
             .ok_or("case lineage node has no SHA-256")?;
         let data = blobs
             .get(hash)
-            .ok_or("case lineage references a missing blob")?;
+            .ok_or("case lineage references a missing blob")?
+            .as_ref();
         let size = node
             .get("size")
             .and_then(Value::as_u64)
@@ -636,7 +653,8 @@ fn verify_lineage(
             }
             let parent = blobs
                 .get(parent_hash)
-                .ok_or("case lineage parent blob missing")?;
+                .ok_or("case lineage parent blob missing")?
+                .as_ref();
             let start = node
                 .get("start")
                 .and_then(Value::as_u64)
@@ -705,4 +723,54 @@ fn verify_lineage(
         previous = Some(hash);
     }
     Ok(previous.unwrap().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{write_v3, ArchiveArtifact, ArchiveInput};
+    use crate::bytes::hex_bytes;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn writer_rejects_unverifiable_event_before_creating_archive() {
+        let program = br#"{"entry":"main.gak","effects":["case.write"],"modules":[{"path":"main.gak","imports":[]}]}"#;
+        let source = b"requires { case.write }\n";
+        let hash = hex_bytes(&Sha256::digest(source));
+        let artifacts = [ArchiveArtifact {
+            kind: "galeikan.source",
+            path: "main.gak",
+            sha256: &hash,
+            bytes: source,
+        }];
+        let events = [json!({"value": {"$galeikan": "Source", "sha256": "0".repeat(64), "lineage": [{
+            "sha256": "0".repeat(64), "size": 1, "operation": "capture"
+        }]}})];
+        let effects = ["case.write".to_owned()];
+        let path = std::env::temp_dir().join(format!(
+            "galeikan-invalid-case-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let error = write_v3(
+            &path,
+            ArchiveInput {
+                entry: "main.gak",
+                program,
+                engine: "ast",
+                effects: &effects,
+                arguments: &[],
+                artifacts: &artifacts,
+                events: &events,
+                sources: &[],
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("missing blob"), "{error}");
+        assert!(!path.exists());
+        assert!(!super::archive_dir(&path).exists());
+    }
 }
