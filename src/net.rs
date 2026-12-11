@@ -19,6 +19,35 @@ pub fn authority(host: &str, port: u16) -> String {
     }
 }
 
+pub fn cidr_contains(cidr: &str, ip: &str) -> Result<bool, String> {
+    if cidr.len() > 255 || ip.len() > 255 {
+        return Err("invalid CIDR input".into());
+    }
+    let (network, prefix) = cidr
+        .split_once('/')
+        .ok_or("CIDR must be address/prefix")?;
+    let network = network
+        .parse::<IpAddr>()
+        .map_err(|_| "invalid CIDR address")?;
+    let prefix = prefix
+        .parse::<u8>()
+        .map_err(|_| "CIDR prefix out of range")?;
+    let ip = ip.parse::<IpAddr>().map_err(|_| "invalid IP address")?;
+    match (network, ip) {
+        (IpAddr::V4(network), IpAddr::V4(ip)) if prefix <= 32 => {
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            Ok(u32::from(network) & mask == u32::from(ip) & mask)
+        }
+        (IpAddr::V6(network), IpAddr::V6(ip)) if prefix <= 128 => {
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
+            Ok(u128::from(network) & mask == u128::from(ip) & mask)
+        }
+        (IpAddr::V4(_), _) if prefix > 32 => Err("CIDR prefix out of range".into()),
+        (IpAddr::V6(_), _) if prefix > 128 => Err("CIDR prefix out of range".into()),
+        _ => Ok(false),
+    }
+}
+
 pub struct TcpResponse {
     pub bytes: Vec<u8>,
     pub peer: SocketAddr,

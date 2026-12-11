@@ -6439,6 +6439,10 @@ impl Runtime {
 
     fn net(&self, module: &Rc<Module>, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
+            ("cidr_contains", [cidr, ip]) => Ok(Value::Bool(net::cidr_contains(
+                cidr.as_str()?,
+                ip.as_str()?,
+            )?)),
             ("resolve" | "probe", [host, port, timeout_ms]) => {
                 self.check_effect(module, "net.connect")?;
                 let host = host.as_str()?;
@@ -10234,6 +10238,7 @@ fn standard_call(module: &str, name: &str, args: &[Type]) -> Result<Type, String
         ("cli", "count") => (&[], Int),
         ("cli", "arg") => (&[Int], Str),
         ("cli", "int") => (&[Int], Int),
+        ("net", "cidr_contains") => (&[Str, Str], Bool),
         ("net", "exchange" | "datagram") => (&[Str, Int, Type::Any, Int, Int], Source),
         ("net", "resolve") => (&[Str, Int, Int], Type::List(Some(ResultKind::Str))),
         ("net", "probe") => (&[Str, Int, Int], Str),

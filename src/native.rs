@@ -5340,6 +5340,21 @@ impl Codegen {
         args: &[Expr],
         scope: &HashMap<String, Binding>,
     ) -> Result<Scalar, String> {
+        if name == "cidr_contains" && args.len() == 2 {
+            if self.expr_expected(&args[0], scope, Some(Scalar::Str))? != Scalar::Str {
+                return Err("net.cidr_contains expects CIDR and IP strings".into());
+            }
+            let cidr_slot = self.reserve_slot()?;
+            writeln!(self.code, "    mov QWORD PTR [rbp-{}], rax", cidr_slot * 8).unwrap();
+            if self.expr_expected(&args[1], scope, Some(Scalar::Str))? != Scalar::Str {
+                return Err("net.cidr_contains expects CIDR and IP strings".into());
+            }
+            writeln!(self.code, "    mov {}, QWORD PTR [rbp-{}]\n    mov {}, rax\n    call gak_native_net_cidr_contains", self.arg0(), cidr_slot * 8, self.arg1()).unwrap();
+            let valid = self.label();
+            writeln!(self.code, "    cmp eax, -1\n    jne {valid}\n    mov rax, QWORD PTR [rip+gak_file_error]\n    jmp gak_analyze_error_dynamic\n{valid}:\n    movzx eax, al").unwrap();
+            self.uses_net = true;
+            return Ok(Scalar::Bool);
+        }
         if matches!(name, "resolve" | "probe") && args.len() == 3 {
             let mut slots = [0_usize; 3];
             for (index, argument) in args.iter().enumerate() {

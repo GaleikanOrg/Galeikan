@@ -133,6 +133,9 @@ extern size_t galeikan_http_response_number(const void *handle, uint32_t kind);
 extern size_t galeikan_http_response_header_copy(const void *handle, size_t index,
                                                  uint32_t kind, uint8_t *output,
                                                  size_t capacity);
+extern int32_t galeikan_net_cidr_contains(const uint8_t *cidr, size_t cidr_length,
+                                          const uint8_t *ip, size_t ip_length,
+                                          uint8_t *error, size_t error_capacity);
 
 static void gak_net_fail(const char *format, ...) {
     char message[4096];
@@ -838,6 +841,26 @@ uint64_t *gak_native_net_response_headers(const GakHttpResponse *response,
 
 static int gak_net_endpoint_compare(const void *left, const void *right) {
     return strcmp((const char *)left, (const char *)right);
+}
+
+int gak_native_net_cidr_contains(const uint8_t *cidr_box, const uint8_t *ip_box) {
+    gak_file_error = NULL;
+    if (!cidr_box || !ip_box) {
+        gak_net_fail("invalid CIDR input");
+        return -1;
+    }
+    uint64_t cidr_length = gak_net_length(cidr_box);
+    uint64_t ip_length = gak_net_length(ip_box);
+    if (cidr_length > 255 || ip_length > 255) {
+        gak_net_fail("invalid CIDR input");
+        return -1;
+    }
+    uint8_t error[256] = {0};
+    int32_t result = galeikan_net_cidr_contains(cidr_box + 8, (size_t)cidr_length,
+                                                 ip_box + 8, (size_t)ip_length,
+                                                 error, sizeof(error));
+    if (result < 0) gak_net_fail("%s", error[0] ? (const char *)error : "invalid CIDR input");
+    return result;
 }
 
 uint64_t *gak_native_net_resolve(const uint8_t *host_box, int64_t port,

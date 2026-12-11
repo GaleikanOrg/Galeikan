@@ -356,6 +356,35 @@ fn write_error(error: *mut u8, capacity: usize, message: &str) -> i32 {
     -1
 }
 
+/// # Safety
+/// `cidr` and `ip` must be readable for their respective lengths. `error`,
+/// when non-null, must be writable for `error_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn galeikan_net_cidr_contains(
+    cidr: *const u8,
+    cidr_length: usize,
+    ip: *const u8,
+    ip_length: usize,
+    error: *mut u8,
+    error_capacity: usize,
+) -> i32 {
+    if cidr.is_null() || ip.is_null() || cidr_length > 255 || ip_length > 255 {
+        return write_error(error, error_capacity, "invalid CIDR input");
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let cidr = unsafe { std::slice::from_raw_parts(cidr, cidr_length) };
+        let ip = unsafe { std::slice::from_raw_parts(ip, ip_length) };
+        let cidr = std::str::from_utf8(cidr).map_err(|_| "invalid CIDR encoding".to_owned())?;
+        let ip = std::str::from_utf8(ip).map_err(|_| "invalid IP encoding".to_owned())?;
+        net::cidr_contains(cidr, ip)
+    }));
+    match result {
+        Ok(Ok(value)) => i32::from(value),
+        Ok(Err(message)) => write_error(error, error_capacity, &message),
+        Err(_) => write_error(error, error_capacity, "CIDR classification failed"),
+    }
+}
+
 /// Decode one x86 instruction. The returned handle must be released with
 /// `galeikan_asm_instruction_free`; no Rust allocation crosses the C allocator.
 /// # Safety

@@ -2927,6 +2927,45 @@ fn native_tcp_probe_matches_ast_vm_and_requires_grant() {
 }
 
 #[test]
+fn cidr_membership_matches_ast_vm_and_native_without_network_grant() {
+    let s = Sandbox::new();
+    let script = s.write(
+        "cidr.gak",
+        "import std.net\nprint net.cidr_contains(\"192.0.2.0/24\", \"192.0.2.55\")\nprint net.cidr_contains(\"192.0.2.0/24\", \"192.0.3.1\")\nprint net.cidr_contains(\"::/0\", \"2001:db8::1\")\nprint net.cidr_contains(\"2001:db8::/32\", \"2001:db9::1\")\nprint net.cidr_contains(\"192.0.2.0/24\", \"::1\")\n",
+    );
+    let expected = b"true\nfalse\ntrue\nfalse\nfalse\n";
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&script).args(["--engine", engine]).output().unwrap();
+        assert!(output.status.success(), "{engine}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected, "{engine}");
+    }
+    if gcc_available() {
+        let built = s.compile(&script);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let output = Command::new(executable).output().unwrap();
+        assert!(output.status.success(), "native: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, expected);
+    }
+    let invalid = s.write("bad_cidr.gak", "import std.net\nprint net.cidr_contains(\"192.0.2.0/33\", \"192.0.2.1\")\n");
+    for engine in ["ast", "vm"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("run").arg(&invalid).args(["--engine", engine]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("CIDR prefix out of range"));
+    }
+    if gcc_available() {
+        let built = s.compile(&invalid);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let executable = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+        let output = Command::new(executable).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("CIDR prefix out of range"));
+    }
+}
+
+#[test]
 fn native_dns_resolution_matches_ast_vm_and_requires_grant() {
     if !gcc_available() { return; }
     let s = Sandbox::new();
