@@ -2252,66 +2252,34 @@ impl Runtime {
         let bundle = self.make_bundle(root)?;
         let program = serde_json::to_vec(&bundle)
             .map_err(|e| format!("cannot encode case program identity: {e}"))?;
-        let program_sha256 = hex_bytes(&Sha256::digest(&program));
         let sources = self.case_sources.borrow();
         let artifacts = self.case_artifacts.borrow();
-        let mut blobs: BTreeMap<String, &[u8]> = BTreeMap::new();
-        for (sha256, source) in sources.iter() {
-            blobs.insert(sha256.clone(), source.bytes());
-        }
-        for artifact in artifacts.values() {
-            if let Some(previous) = blobs.insert(artifact.sha256.clone(), &artifact.bytes) {
-                if previous != artifact.bytes {
-                    return Err("case artifact SHA-256 collision".into());
-                }
-            }
-        }
-        if let Some(previous) = blobs.insert(program_sha256.clone(), &program) {
-            if previous != program {
-                return Err("case program SHA-256 collision".into());
-            }
-        }
-        if blobs.len() > case::MAX_BLOBS {
-            return Err(format!("case exceeds {} unique blobs", case::MAX_BLOBS));
-        }
-        let total = blobs.values().try_fold(0_usize, |sum, bytes| {
-            sum.checked_add(bytes.len())
-                .ok_or("case blob size overflow")
-        })?;
-        if total > case::MAX_BLOB_BYTES {
-            return Err(format!("case blobs exceed {} bytes", case::MAX_BLOB_BYTES));
-        }
-        let document = json!({
-            "format": "galeikan.case",
-            "version": 3,
-            "entry": bundle.entry,
-            "program_sha256": program_sha256,
-            "program_blob_sha256": program_sha256,
-            "engine": if self.engine == Engine::Ast { "ast" } else { "vm" },
-            "effects": bundle.effects,
-            "arguments": self.script_args,
-            "program_mode": if artifacts.values().any(|artifact| artifact.kind == "galeikan.bundle") { "bundle" } else { "source" },
-            "artifacts": artifacts.values().map(|artifact| json!({
-                "kind": artifact.kind,
-                "path": artifact.path,
-                "sha256": artifact.sha256,
-                "size": artifact.bytes.len()
-            })).collect::<Vec<_>>(),
-            "events": self.case_events.borrow().as_slice(),
-            "blobs": blobs.iter().map(|(sha256, bytes)| json!({
-                "sha256": sha256,
-                "size": bytes.len()
-            })).collect::<Vec<_>>(),
-        });
-        let payload =
-            serde_json::to_vec_pretty(&document).map_err(|e| format!("cannot encode case: {e}"))?;
-        if payload.len() > case::MAX_DOCUMENT {
-            return Err(format!("case exceeds {} bytes", case::MAX_DOCUMENT));
-        }
-        case::write_archive(
+        let events = self.case_events.borrow();
+        let source_refs: Vec<_> = sources
+            .iter()
+            .map(|(sha256, source)| (sha256.as_str(), source.bytes()))
+            .collect();
+        let artifact_refs: Vec<_> = artifacts
+            .values()
+            .map(|artifact| case::ArchiveArtifact {
+                kind: artifact.kind,
+                path: &artifact.path,
+                sha256: &artifact.sha256,
+                bytes: &artifact.bytes,
+            })
+            .collect();
+        case::write_v3(
             path,
-            &payload,
-            blobs.iter().map(|(hash, bytes)| (hash.as_str(), *bytes)),
+            case::ArchiveInput {
+                entry: &bundle.entry,
+                program: &program,
+                engine: if self.engine == Engine::Ast { "ast" } else { "vm" },
+                effects: &bundle.effects,
+                arguments: &self.script_args,
+                artifacts: &artifact_refs,
+                events: events.as_slice(),
+                sources: &source_refs,
+            },
         )
     }
 

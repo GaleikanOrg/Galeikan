@@ -1,6 +1,6 @@
 use crate::bytes::hex_bytes;
 use crate::file_access;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -14,6 +14,95 @@ pub const MAX_BLOB_BYTES: usize = 512 * 1024 * 1024;
 const MAX_EVENTS: usize = 10_000;
 const MAX_LINEAGE: usize = 65;
 const MAX_ARTIFACTS: usize = 4096;
+
+pub(crate) struct ArchiveArtifact<'a> {
+    pub kind: &'a str,
+    pub path: &'a str,
+    pub sha256: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub(crate) struct ArchiveInput<'a> {
+    pub entry: &'a str,
+    pub program: &'a [u8],
+    pub engine: &'a str,
+    pub effects: &'a [String],
+    pub arguments: &'a [String],
+    pub artifacts: &'a [ArchiveArtifact<'a>],
+    pub events: &'a [Value],
+    pub sources: &'a [(&'a str, &'a [u8])],
+}
+
+pub(crate) fn write_v3(path: &Path, input: ArchiveInput<'_>) -> Result<(), String> {
+    let program_sha256 = hex_bytes(&Sha256::digest(input.program));
+    let mut blobs: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for (sha256, bytes) in input.sources {
+        if hex_bytes(&Sha256::digest(bytes)) != *sha256 {
+            return Err("case Source SHA-256 mismatch".into());
+        }
+        if let Some(previous) = blobs.insert((*sha256).to_owned(), bytes) {
+            if previous != *bytes {
+                return Err("case Source SHA-256 collision".into());
+            }
+        }
+    }
+    for artifact in input.artifacts {
+        if hex_bytes(&Sha256::digest(artifact.bytes)) != artifact.sha256 {
+            return Err("case artifact SHA-256 mismatch".into());
+        }
+        if let Some(previous) = blobs.insert(artifact.sha256.to_owned(), artifact.bytes) {
+            if previous != artifact.bytes {
+                return Err("case artifact SHA-256 collision".into());
+            }
+        }
+    }
+    if let Some(previous) = blobs.insert(program_sha256.clone(), input.program) {
+        if previous != input.program {
+            return Err("case program SHA-256 collision".into());
+        }
+    }
+    if blobs.len() > MAX_BLOBS {
+        return Err(format!("case exceeds {MAX_BLOBS} unique blobs"));
+    }
+    let total = blobs.values().try_fold(0_usize, |sum, bytes| {
+        sum.checked_add(bytes.len()).ok_or("case blob size overflow")
+    })?;
+    if total > MAX_BLOB_BYTES {
+        return Err(format!("case blobs exceed {MAX_BLOB_BYTES} bytes"));
+    }
+    let document = json!({
+        "format": "galeikan.case",
+        "version": 3,
+        "entry": input.entry,
+        "program_sha256": program_sha256,
+        "program_blob_sha256": program_sha256,
+        "engine": input.engine,
+        "effects": input.effects,
+        "arguments": input.arguments,
+        "program_mode": if input.artifacts.iter().any(|artifact| artifact.kind == "galeikan.bundle") { "bundle" } else { "source" },
+        "artifacts": input.artifacts.iter().map(|artifact| json!({
+            "kind": artifact.kind,
+            "path": artifact.path,
+            "sha256": artifact.sha256,
+            "size": artifact.bytes.len()
+        })).collect::<Vec<_>>(),
+        "events": input.events,
+        "blobs": blobs.iter().map(|(sha256, bytes)| json!({
+            "sha256": sha256,
+            "size": bytes.len()
+        })).collect::<Vec<_>>(),
+    });
+    let payload =
+        serde_json::to_vec_pretty(&document).map_err(|e| format!("cannot encode case: {e}"))?;
+    if payload.len() > MAX_DOCUMENT {
+        return Err(format!("case exceeds {MAX_DOCUMENT} bytes"));
+    }
+    write_archive(
+        path,
+        &payload,
+        blobs.iter().map(|(hash, bytes)| (hash.as_str(), *bytes)),
+    )
+}
 
 pub fn archive_dir(path: &Path) -> PathBuf {
     let mut name: OsString = path.as_os_str().to_owned();
