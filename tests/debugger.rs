@@ -210,6 +210,49 @@ fn debug_cli_reports_natural_target_exit() {
     assert!(breakpoint_output.ends_with("target exited with status 0\n"), "{breakpoint_output}");
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn debug_cli_keeps_trace_when_target_hits_a_signal() {
+    if Command::new("cc").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "galeikan-debug-signal-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("signal.s");
+    let executable = dir.join("signal");
+    std::fs::write(&source, ".global _start\n_start:\n    ud2\n").unwrap();
+    let built = Command::new("cc")
+        .args(["-nostdlib", "-static", "-no-pie", "-o"])
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let traced = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("debug")
+        .arg(&executable)
+        .args(["--at-entry", "--max-steps", "4"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&executable);
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_dir(&dir);
+    assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+    let output = String::from_utf8(traced.stdout).unwrap();
+    assert!(output.contains("ud2"), "{output}");
+    assert!(output.ends_with("target stopped by signal 4; target terminated\n"), "{output}");
+    let pid: i32 = output.lines().next().unwrap().strip_prefix("Target PID: ").unwrap().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn debug_cli_reports_unsupported_platform() {

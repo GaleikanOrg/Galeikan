@@ -366,11 +366,21 @@ fn trace_platform(
                 stop_reason: format!("target terminated by signal {}", libc::WTERMSIG(status)),
             });
         }
-        if !libc::WIFSTOPPED(status) || libc::WSTOPSIG(status) != libc::SIGTRAP {
-            return Err(format!(
-                "debug target stopped by signal {}",
-                libc::WSTOPSIG(status)
-            ));
+        if !libc::WIFSTOPPED(status) {
+            return Err("debug target returned an unexpected wait status".into());
+        }
+        if libc::WSTOPSIG(status) != libc::SIGTRAP {
+            return Ok(TraceReport {
+                target_pid: pid as u32,
+                start_ip,
+                start_is_entry: at_entry,
+                memory_address: memory.map(|(address, _)| address),
+                steps,
+                stop_reason: format!(
+                    "target stopped by signal {}; target terminated",
+                    libc::WSTOPSIG(status)
+                ),
+            });
         }
     }
     Ok(TraceReport {
