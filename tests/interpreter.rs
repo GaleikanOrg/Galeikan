@@ -1514,6 +1514,24 @@ fn case_v3_archives_source_python_and_bundle_inputs() {
     );
     fs::write(&source_case, serde_json::to_vec(&source_doc).unwrap()).unwrap();
 
+    let mut altered_python = source_doc.clone();
+    let python_artifact = altered_python["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|artifact| artifact["kind"] == "python.module")
+        .unwrap();
+    python_artifact["path"] = serde_json::json!("other.py");
+    fs::write(&source_case, serde_json::to_vec(&altered_python).unwrap()).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("verify-case")
+        .arg(&source_case)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(stderr(&rejected).contains("case Python artifacts differ from program imports"));
+    fs::write(&source_case, serde_json::to_vec(&source_doc).unwrap()).unwrap();
+
     let built = Command::new(env!("CARGO_BIN_EXE_galeikan"))
         .arg("build")
         .arg(&script)
@@ -1570,6 +1588,53 @@ fn case_v3_archives_source_python_and_bundle_inputs() {
         "{}",
         stderr(&rejected)
     );
+}
+
+#[test]
+fn case_v3_verifier_checks_program_effects_and_source_manifest() {
+    let s = Sandbox::new();
+    s.write("helper.gak", "fn value() -> i64 = 42\n");
+    let script = s.write(
+        "main.gak",
+        "requires { case.write }\nimport helper\nprint helper.value()\n",
+    );
+    let case = s.dir.join("program-manifest.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("run")
+        .arg(&script)
+        .arg("--case")
+        .arg(&case)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&case).unwrap()).unwrap();
+    let verify = |document: &serde_json::Value| {
+        fs::write(&case, serde_json::to_vec(document).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_galeikan"))
+            .arg("verify-case")
+            .arg(&case)
+            .output()
+            .unwrap()
+    };
+    assert!(verify(&original).status.success());
+
+    let mut effects = original.clone();
+    effects["effects"] = serde_json::json!([]);
+    let rejected = verify(&effects);
+    assert!(!rejected.status.success(), "altered effects passed verification");
+    assert!(stderr(&rejected).contains("case effects differ from program effects"));
+
+    let mut sources = original.clone();
+    let helper = sources["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|artifact| artifact["path"] == "helper.gak")
+        .unwrap();
+    helper["path"] = serde_json::json!("other.gak");
+    let rejected = verify(&sources);
+    assert!(!rejected.status.success(), "altered source path passed verification");
+    assert!(stderr(&rejected).contains("case source artifacts differ from program modules"));
 }
 
 #[test]

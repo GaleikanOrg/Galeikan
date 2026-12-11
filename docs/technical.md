@@ -367,6 +367,8 @@ On Linux x86-64, `syscall.call` accepts a Python-provided `i64` syscall number a
 | `case.write` | `--case <output.json>` | Records a case in AST/VM execution. Native executables reject `--case` until full archive export is implemented. |
 | `syscall.raw` | `--allow-syscall` | Permits unrestricted Linux x86-64 system calls; use only for controlled experiments. |
 
+For version 3 cases, `verify-case` checks that the case effect list matches the archived program and that captured Galeikan source modules and Python modules match the program's module and import paths. It also checks blob hashes and Source lineage. These checks detect internal inconsistencies; they do not prove authorship or that archived source text produced the archived bytecode.
+
 For a research workflow, document the exact grants beside the script, set finite byte/time limits, preserve the source hashes, and test all intended engines. `check` is a parser/type preflight, not an execution or sandbox proof.
 
 Python module calls use a persistent worker. A module raising `SystemExit` produces a call error rather than stopping the worker, so later calls can continue. A malformed response without a terminating newline is reported as a protocol error.

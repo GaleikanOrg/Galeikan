@@ -301,6 +301,56 @@ fn verify_artifacts(
     if program_document.get("entry").and_then(Value::as_str) != Some(entry) {
         return Err("case program blob entry differs from case entry".into());
     }
+    let effects = document
+        .get("effects")
+        .and_then(Value::as_array)
+        .ok_or("case has no effect list")?;
+    let program_effects = program_document
+        .get("effects")
+        .and_then(Value::as_array)
+        .ok_or("case program has no effect list")?;
+    if effects.iter().any(|effect| effect.as_str().is_none())
+        || program_effects.iter().any(|effect| effect.as_str().is_none())
+        || effects != program_effects
+    {
+        return Err("case effects differ from program effects".into());
+    }
+    let modules = program_document
+        .get("modules")
+        .and_then(Value::as_array)
+        .ok_or("case program has no modules")?;
+    let mut program_sources = BTreeSet::new();
+    let mut program_python = BTreeSet::new();
+    for module in modules {
+        if mode == "source" {
+            let path = module
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("case program module has no path")?;
+            if !valid_artifact_path(path, "galeikan.source")
+                || !program_sources.insert(path.to_owned())
+            {
+                return Err("case program has invalid or duplicate source module".into());
+            }
+        }
+        let imports = module
+            .get("imports")
+            .and_then(Value::as_array)
+            .ok_or("case program module has no imports")?;
+        for import in imports {
+            let Some(path) = import
+                .get("target")
+                .and_then(|target| target.get("Python"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if !valid_artifact_path(path, "python.module") {
+                return Err("case program has invalid Python import path".into());
+            }
+            program_python.insert(path.to_owned());
+        }
+    }
     used.insert(program_sha256.to_owned());
     let stem = entry
         .strip_suffix(".gak")
@@ -308,6 +358,8 @@ fn verify_artifacts(
         .ok_or("case entry path is invalid")?;
     let expected_bundle = format!("{stem}.gakb");
     let mut names = BTreeSet::new();
+    let mut source_artifacts = BTreeSet::new();
+    let mut python_artifacts = BTreeSet::new();
     let mut primary = None;
     for record in artifacts {
         let kind = record
@@ -333,6 +385,11 @@ fn verify_artifacts(
         if size != data.len() as u64 {
             return Err("case artifact size differs from blob".into());
         }
+        if kind == "galeikan.source" {
+            source_artifacts.insert(path.to_owned());
+        } else if kind == "python.module" {
+            python_artifacts.insert(path.to_owned());
+        }
         let is_primary = (mode == "source" && kind == "galeikan.source" && path == entry)
             || (mode == "bundle" && kind == "galeikan.bundle" && path == expected_bundle);
         if is_primary && primary.replace(hash).is_some() {
@@ -341,6 +398,12 @@ fn verify_artifacts(
         used.insert(hash.to_owned());
     }
     let primary = primary.ok_or("case has no primary program artifact")?;
+    if mode == "source" && source_artifacts != program_sources {
+        return Err("case source artifacts differ from program modules".into());
+    }
+    if python_artifacts != program_python {
+        return Err("case Python artifacts differ from program imports".into());
+    }
     if mode == "bundle" {
         let bytes = &blobs[primary];
         if bytes.len() < 48 || &bytes[..8] != b"GAKB\x0a\x00\x00\x00" {
