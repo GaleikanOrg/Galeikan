@@ -51,6 +51,14 @@ fn debug_cli_single_steps_a_child_and_enforces_limit() {
     assert!(String::from_utf8_lossy(&invalid_memory.stderr)
         .contains("debug memory range must have 1 to 256 bytes"));
 
+    let conflicting_start = Command::new(galeikan)
+        .args(["debug", "/bin/true", "--at-entry", "--break-at", "0x401000"])
+        .output()
+        .unwrap();
+    assert!(!conflicting_start.status.success());
+    assert!(String::from_utf8_lossy(&conflicting_start.stderr)
+        .contains("--at-entry and --break-at cannot be combined"));
+
     let at_entry = Command::new(galeikan)
         .args(["debug", "/bin/true", "--at-entry", "--max-steps", "4"])
         .output()
@@ -90,7 +98,7 @@ fn debug_cli_reports_natural_target_exit() {
     let executable = dir.join("exit");
     std::fs::write(
         &source,
-        ".global _start\n_start:\n    movb $0x41, probe(%rip)\n    movb $0x42, probe+1(%rip)\n    mov $60, %rax\n    xor %rdi, %rdi\n    syscall\n.bss\n.global probe\nprobe: .zero 4\n",
+        ".global _start\n_start:\n    movb $0x41, probe(%rip)\n    movb $0x42, probe+1(%rip)\n.global trace_here\ntrace_here:\n    mov $60, %rax\n    xor %rdi, %rdi\n    syscall\n.bss\n.global probe\nprobe: .zero 4\n",
     )
     .unwrap();
     let built = Command::new("cc")
@@ -106,8 +114,8 @@ fn debug_cli_reports_natural_target_exit() {
     );
     let symbols = Command::new("nm").arg(&executable).output().unwrap();
     assert!(symbols.status.success());
-    let probe = String::from_utf8(symbols.stdout)
-        .unwrap()
+    let symbol_text = String::from_utf8(symbols.stdout).unwrap();
+    let probe = symbol_text
         .lines()
         .find_map(|line| {
             let mut fields = line.split_whitespace();
@@ -115,6 +123,17 @@ fn debug_cli_reports_natural_target_exit() {
             let kind = fields.next()?;
             let name = fields.next()?;
             (kind == "B" && name == "probe").then(|| u64::from_str_radix(address, 16).unwrap())
+        })
+        .unwrap();
+    let breakpoint = symbol_text
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = fields.next()?;
+            let kind = fields.next()?;
+            let name = fields.next()?;
+            (kind == "T" && name == "trace_here")
+                .then(|| u64::from_str_radix(address, 16).unwrap())
         })
         .unwrap();
     let traced = Command::new(env!("CARGO_BIN_EXE_galeikan"))
@@ -129,6 +148,14 @@ fn debug_cli_reports_natural_target_exit() {
         .args(["--at-entry", "--registers", "--memory"])
         .arg(format!("0x{probe:x}:4"))
         .args(["--max-steps", "16"])
+        .output()
+        .unwrap();
+    let at_breakpoint = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("debug")
+        .arg(&executable)
+        .arg("--break-at")
+        .arg(format!("0x{breakpoint:x}"))
+        .args(["--memory", &format!("0x{probe:x}:4"), "--max-steps", "16"])
         .output()
         .unwrap();
     let _ = std::fs::remove_file(&executable);
@@ -173,6 +200,14 @@ fn debug_cli_reports_natural_target_exit() {
         at_entry_output.ends_with("target exited with status 0\n"),
         "{at_entry_output}"
     );
+    assert!(at_breakpoint.status.success(), "{}", String::from_utf8_lossy(&at_breakpoint.stderr));
+    let breakpoint_output = String::from_utf8(at_breakpoint.stdout).unwrap();
+    assert!(breakpoint_output.contains(&format!("Breakpoint RIP: {breakpoint:016x}")), "{breakpoint_output}");
+    let first_step = breakpoint_output.lines().nth(3).unwrap();
+    assert!(first_step.contains(&format!("{breakpoint:016x}")), "{breakpoint_output}");
+    assert!(!first_step.contains("int3"), "{breakpoint_output}");
+    assert!(breakpoint_output.contains(&format!("MEM[{probe:016x}]: 41420000")), "{breakpoint_output}");
+    assert!(breakpoint_output.ends_with("target exited with status 0\n"), "{breakpoint_output}");
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

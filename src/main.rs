@@ -39,7 +39,7 @@ fn usage() -> &'static str {
         "  call <file> <name>    Call a function with one JSON request on stdin\n",
         "  serve <file>          Exchange JSON-line function calls on stdin/stdout\n",
         "  verify-case <file>   Verify a saved research case\n",
-        "  debug <executable>    Single-step a Linux x86-64 target (--at-entry, --registers, --memory ADDRESS:LENGTH)\n",
+        "  debug <executable>    Single-step a Linux x86-64 target (--at-entry, --break-at ADDRESS, --registers, --memory ADDRESS:LENGTH)\n",
         "\n",
         "Run options\n",
         "  --engine ast|vm               Select interpreter (default: ast for source)\n",
@@ -123,6 +123,7 @@ fn main() {
         }
         let mut max_steps = 256;
         let mut at_entry = false;
+        let mut break_at = None;
         let mut show_registers = false;
         let mut memory = None;
         let mut target_args = Vec::new();
@@ -135,6 +136,20 @@ fn main() {
             if args[index] == "--at-entry" && !at_entry {
                 at_entry = true;
                 index += 1;
+                continue;
+            }
+            if args[index] == "--break-at" && break_at.is_none() && index + 1 < args.len() {
+                let address = if let Some(hex) = args[index + 1].strip_prefix("0x") {
+                    u64::from_str_radix(hex, 16)
+                } else {
+                    args[index + 1].parse::<u64>()
+                };
+                let Ok(address) = address else {
+                    eprintln!("debug breakpoint must be a decimal or 0x-prefixed address");
+                    std::process::exit(2);
+                };
+                break_at = Some(address);
+                index += 2;
                 continue;
             }
             if args[index] == "--registers" && !show_registers {
@@ -174,11 +189,15 @@ fn main() {
             eprintln!("unknown debug option: {}", args[index]);
             std::process::exit(2);
         }
-        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps, at_entry, show_registers, memory) {
+        match debugger::trace(&PathBuf::from(&args[1]), &target_args, max_steps, at_entry, break_at, show_registers, memory) {
             Ok(report) => {
                 println!("Target PID: {}", report.target_pid);
-                if let Some(entry) = report.entry_ip {
-                    println!("Entry RIP: {entry:016x}");
+                if let Some(start) = report.start_ip {
+                    if report.start_is_entry {
+                        println!("Entry RIP: {start:016x}");
+                    } else {
+                        println!("Breakpoint RIP: {start:016x}");
+                    }
                 }
                 println!("STEP  RIP                RSP                BYTES                            INSTRUCTION");
                 for step in report.steps {

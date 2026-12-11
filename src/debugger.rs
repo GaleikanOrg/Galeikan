@@ -31,7 +31,8 @@ pub struct TraceRegisters {
 
 pub struct TraceReport {
     pub target_pid: u32,
-    pub entry_ip: Option<u64>,
+    pub start_ip: Option<u64>,
+    pub start_is_entry: bool,
     pub memory_address: Option<u64>,
     pub steps: Vec<TraceStep>,
     pub stop_reason: String,
@@ -42,18 +43,25 @@ pub fn trace(
     args: &[String],
     max_steps: usize,
     at_entry: bool,
+    break_at: Option<u64>,
     show_registers: bool,
     memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
     if !(1..=10_000).contains(&max_steps) {
         return Err("debug step limit must be between 1 and 10000".into());
     }
+    if at_entry && break_at.is_some() {
+        return Err("--at-entry and --break-at cannot be combined".into());
+    }
+    if break_at == Some(u64::MAX) {
+        return Err("debug breakpoint address is out of range".into());
+    }
     if let Some((address, length)) = memory {
         if !(1..=256).contains(&length) || address.checked_add(length as u64).is_none() {
             return Err("debug memory range must have 1 to 256 bytes and a valid address".into());
         }
     }
-    trace_platform(path, args, max_steps, at_entry, show_registers, memory)
+    trace_platform(path, args, max_steps, at_entry, break_at, show_registers, memory)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -62,6 +70,7 @@ fn trace_platform(
     args: &[String],
     max_steps: usize,
     at_entry: bool,
+    break_at: Option<u64>,
     show_registers: bool,
     memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
@@ -194,11 +203,11 @@ fn trace_platform(
         ));
     }
 
-    let entry_ip = if at_entry {
-        let entry = entry_address(pid)?;
-        if registers(pid)?.rip != entry {
-            let word_address = entry & !7;
-            let shift = ((entry - word_address) * 8) as u32;
+    let start_ip = if at_entry || break_at.is_some() {
+        let start = if at_entry { entry_address(pid)? } else { break_at.unwrap() };
+        if registers(pid)?.rip != start {
+            let word_address = start & !7;
+            let shift = ((start - word_address) * 8) as u32;
             // SAFETY: errno is thread-local; PEEKTEXT may legitimately return -1.
             unsafe { *libc::__errno_location() = 0 };
             // SAFETY: the tracee is stopped; the kernel checks its address.
@@ -206,7 +215,7 @@ fn trace_platform(
                 unsafe { libc::ptrace(libc::PTRACE_PEEKTEXT, pid, word_address as usize, 0) };
             let read_error = io::Error::last_os_error();
             if original == -1 && read_error.raw_os_error().unwrap_or(0) != 0 {
-                return Err(format!("cannot read entry instruction: {read_error}"));
+                return Err(format!("cannot read debug breakpoint instruction: {read_error}"));
             }
             let patched = ((original as u64 & !(0xff_u64 << shift)) | (0xcc_u64 << shift)) as usize;
             // SAFETY: the tracee is stopped; replace one byte with INT3.
@@ -214,14 +223,14 @@ fn trace_platform(
                 == -1
             {
                 return Err(format!(
-                    "cannot set entry breakpoint: {}",
+                    "cannot set debug breakpoint: {}",
                     io::Error::last_os_error()
                 ));
             }
             // SAFETY: the tracee is stopped and resumes until the breakpoint.
             if unsafe { libc::ptrace(libc::PTRACE_CONT, pid, 0, 0) } == -1 {
                 return Err(format!(
-                    "cannot continue to entry: {}",
+                    "cannot continue to debug breakpoint: {}",
                     io::Error::last_os_error()
                 ));
             }
@@ -230,17 +239,18 @@ fn trace_platform(
                 target.reaped = true;
                 return Ok(TraceReport {
                     target_pid: pid as u32,
-                    entry_ip: Some(entry),
+                    start_ip: Some(start),
+                    start_is_entry: at_entry,
                     memory_address: memory.map(|(address, _)| address),
                     steps: Vec::new(),
                     stop_reason: if libc::WIFEXITED(status) {
                         format!(
-                            "target exited with status {} before entry",
+                            "target exited with status {} before debug breakpoint",
                             libc::WEXITSTATUS(status)
                         )
                     } else {
                         format!(
-                            "target terminated by signal {} before entry",
+                            "target terminated by signal {} before debug breakpoint",
                             libc::WTERMSIG(status)
                         )
                     },
@@ -248,13 +258,13 @@ fn trace_platform(
             }
             if !libc::WIFSTOPPED(status) || libc::WSTOPSIG(status) != libc::SIGTRAP {
                 return Err(format!(
-                    "debug target stopped by signal {} before entry",
+                    "debug target stopped by signal {} before debug breakpoint",
                     libc::WSTOPSIG(status)
                 ));
             }
             let mut regs = registers(pid)?;
-            if regs.rip != entry.checked_add(1).ok_or("invalid executable entry")? {
-                return Err("debug target stopped before reaching executable entry".into());
+            if regs.rip != start.checked_add(1).ok_or("invalid debug breakpoint address")? {
+                return Err("debug target stopped before reaching debug breakpoint".into());
             }
             // SAFETY: the tracee is stopped; restore original instruction bytes.
             if unsafe {
@@ -267,20 +277,20 @@ fn trace_platform(
             } == -1
             {
                 return Err(format!(
-                    "cannot restore entry instruction: {}",
+                    "cannot restore debug breakpoint instruction: {}",
                     io::Error::last_os_error()
                 ));
             }
-            regs.rip = entry;
+            regs.rip = start;
             // SAFETY: the tracee is stopped; rewind RIP past the temporary INT3.
             if unsafe { libc::ptrace(libc::PTRACE_SETREGS, pid, 0, &regs) } == -1 {
                 return Err(format!(
-                    "cannot restore entry registers: {}",
+                    "cannot restore debug breakpoint registers: {}",
                     io::Error::last_os_error()
                 ));
             }
         }
-        Some(entry)
+        Some(start)
     } else {
         None
     };
@@ -338,7 +348,8 @@ fn trace_platform(
             target.reaped = true;
             return Ok(TraceReport {
                 target_pid: pid as u32,
-                entry_ip,
+                start_ip,
+                start_is_entry: at_entry,
                 memory_address: memory.map(|(address, _)| address),
                 steps,
                 stop_reason: format!("target exited with status {}", libc::WEXITSTATUS(status)),
@@ -348,7 +359,8 @@ fn trace_platform(
             target.reaped = true;
             return Ok(TraceReport {
                 target_pid: pid as u32,
-                entry_ip,
+                start_ip,
+                start_is_entry: at_entry,
                 memory_address: memory.map(|(address, _)| address),
                 steps,
                 stop_reason: format!("target terminated by signal {}", libc::WTERMSIG(status)),
@@ -363,7 +375,8 @@ fn trace_platform(
     }
     Ok(TraceReport {
         target_pid: pid as u32,
-        entry_ip,
+        start_ip,
+        start_is_entry: at_entry,
         memory_address: memory.map(|(address, _)| address),
         steps,
         stop_reason: "step limit reached; target terminated".into(),
@@ -376,6 +389,7 @@ fn trace_platform(
     _args: &[String],
     _max_steps: usize,
     _at_entry: bool,
+    _break_at: Option<u64>,
     _show_registers: bool,
     _memory: Option<(u64, usize)>,
 ) -> Result<TraceReport, String> {
