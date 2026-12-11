@@ -462,6 +462,7 @@ fn verify_artifacts<B: AsRef<[u8]>>(
     let mut names = BTreeSet::new();
     let mut source_artifacts = BTreeSet::new();
     let mut python_artifacts = BTreeSet::new();
+    let mut bundle_artifacts = 0_usize;
     let mut primary = None;
     for record in artifacts {
         let kind = record
@@ -492,6 +493,8 @@ fn verify_artifacts<B: AsRef<[u8]>>(
         }
         if kind == "galeikan.source" {
             source_artifacts.insert(path.to_owned());
+        } else if kind == "galeikan.bundle" {
+            bundle_artifacts += 1;
         } else if kind == "python.module" {
             python_artifacts.insert(path.to_owned());
         }
@@ -503,6 +506,11 @@ fn verify_artifacts<B: AsRef<[u8]>>(
         used.insert(hash.to_owned());
     }
     let primary = primary.ok_or("case has no primary program artifact")?;
+    if (mode == "source" && bundle_artifacts != 0)
+        || (mode == "bundle" && (bundle_artifacts != 1 || !source_artifacts.is_empty()))
+    {
+        return Err("case program artifacts differ from program mode".into());
+    }
     if mode == "source" && source_artifacts != program_sources {
         return Err("case source artifacts differ from program modules".into());
     }

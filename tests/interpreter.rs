@@ -1574,6 +1574,34 @@ fn case_v3_archives_source_python_and_bundle_inputs() {
         .unwrap();
     assert!(verified.status.success(), "{}", stderr(&verified));
 
+    let mut mixed_mode = bundle_doc.clone();
+    let program_hash = mixed_mode["program_sha256"].as_str().unwrap().to_owned();
+    let program_size = mixed_mode["blobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|blob| blob["sha256"] == program_hash)
+        .unwrap()["size"]
+        .as_u64()
+        .unwrap();
+    mixed_mode["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "kind": "galeikan.source",
+            "path": "unused.gak",
+            "sha256": program_hash,
+            "size": program_size
+        }));
+    fs::write(&bundle_case, serde_json::to_vec(&mixed_mode).unwrap()).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_galeikan"))
+        .arg("verify-case")
+        .arg(&bundle_case)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(stderr(&rejected).contains("case program artifacts differ from program mode"));
+
     let mut altered = bundle_doc;
     altered["program_sha256"] = serde_json::json!("0".repeat(64));
     fs::write(&bundle_case, serde_json::to_vec(&altered).unwrap()).unwrap();
